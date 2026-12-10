@@ -298,6 +298,7 @@ namespace SerialAssist
                 WordWrap = true,
                 BorderStyle = BorderStyle.Fixed3D
             };
+            txtReceive.ContextMenuStrip = BuildRxContextMenu();
             grpRx.Controls.Add(txtReceive);
 
             // ---- status bar ----
@@ -528,6 +529,33 @@ namespace SerialAssist
                 btnSsh.Enabled = true;
                 MessageBox.Show("SSH 连接失败: " + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        private ContextMenuStrip BuildRxContextMenu()
+        {
+            var ctx = new ContextMenuStrip();
+            var miCopy = new ToolStripMenuItem("复制", null, (s, e2) =>
+            {
+                if (txtReceive.SelectionLength > 0) txtReceive.Copy();
+            });
+            var miPaste = new ToolStripMenuItem("粘贴到终端", null, (s, e2) =>
+            {
+                string clip = Clipboard.GetText();
+                if (clip.Length > 0)
+                {
+                    SendText(clip);
+                    _txCount += clip.Length;
+                    lblTxCount.Text = "发送: " + _txCount;
+                }
+            });
+            var miSelectAll = new ToolStripMenuItem("全选", null, (s, e2) =>
+            {
+                txtReceive.SelectAll();
+            });
+            miCopy.Enabled = false;
+            ctx.Opening += (s, e2) => { miCopy.Enabled = txtReceive.SelectionLength > 0; };
+            ctx.Items.AddRange(new ToolStripItem[] { miCopy, miPaste, miSelectAll });
+            return ctx;
         }
 
         private int TermCols()
@@ -1058,6 +1086,22 @@ namespace SerialAssist
             {
                 e.Handled = true;
                 e.SuppressKeyPress = true;
+                if (e.KeyCode == Keys.C && txtReceive.SelectionLength > 0)
+                {
+                    txtReceive.Copy(); // copy selected text
+                    return;
+                }
+                if (e.KeyCode == Keys.V)
+                {
+                    string clip = Clipboard.GetText();
+                    if (clip.Length > 0)
+                    {
+                        SendText(clip); // paste into the terminal (send)
+                        _txCount += clip.Length;
+                        lblTxCount.Text = "发送: " + _txCount;
+                    }
+                    return;
+                }
                 SendBytes(new byte[] { (byte)(e.KeyCode - Keys.A + 1) }, 1);
                 _txCount += 1;
                 lblTxCount.Text = "发送: " + _txCount;
