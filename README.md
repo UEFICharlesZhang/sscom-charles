@@ -78,6 +78,10 @@ chmod +x serial-tool
   - 启动时自动把内置字体注册到 fontconfig，并按优先级挑选界面/终端字体
   - 系统已有中文字体时优先用系统的（内置字体只是兜底候选）
   - 真的找不到中文字体时会在状态栏标红提示，而不是默默显示方块
+  - 首次运行还会把字体复制到 `~/.local/share/serial-tool/fonts/` 并写一份用户级
+    fontconfig 配置（`~/.config/fontconfig/conf.d/50-serial-tool.conf`），
+    让窗口管理器标题栏和其它程序也能用上中文；设 `SERIALTOOL_NO_FONT_INSTALL=1` 可跳过，
+    删除这两个位置即可完全撤销
 - 需要图形环境（`$DISPLAY` 或 `$WAYLAND_DISPLAY`）；无显示器时会给出中文提示并退出
 - 串口需要用户属于 `dialout` 组：`sudo usermod -aG dialout $USER`（重新登录生效）
 
@@ -101,9 +105,44 @@ python3 linux/serial_tool.py
 ### 与 Windows 版的差异
 
 - 不含 SSH 密码认证（Linux 下由系统 `ssh` 自行处理密钥/agent/交互）
+
+### SSH 密码框（Linux 版）
+
+Linux 版用管道拉起 `ssh`，没有伪终端，所以 ssh 想问密码时没处问。加了密码框后，
+程序会生成一个极小的 askpass 脚本交给 ssh（**零依赖，不需要 `sshpass`**）：
+
+| 项 | 说明 |
+|------|------|
+| 触发 | 密码框非空时才启用；留空则行为不变（只用密钥 / agent） |
+| 机制 | `SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force`，ssh 主动问密码时由脚本应答 |
+| 密码去向 | 只走子进程环境变量；**不进 argv、不进脚本文件、不写 `~/.ssh/config`、不写日志** |
+| 清理 | 断开连接或退出时立即删除临时 askpass 目录 |
+| 优先级 | 密钥 / agent 仍然优先，ssh 只有在需要密码时才会调用 askpass |
+
+注意：
+
+- 密码会以环境变量形式出现在 `ssh` 进程的 `/proc/<pid>/environ`，**同用户和 root 可读**
+  （`sshpass` 这类工具也是这个水平）
+- 私钥本身带 passphrase 时，ssh 的 passphrase 提示也会由同一个密码回答，两者会混——
+  这种场景建议用 ssh-agent
+- 密码框内容不会落盘；需要每次重连都重新输入的话清空即可
 - 从下拉选择别名时，连接仍把别名交给 `ssh` 解析（Windows 版选别名后会改用 HostName，
   导致 ProxyJump 等 config 项失效）
 - 串口下拉框可手动输入设备路径（如 `/dev/pts/3`），扫描不到的非标准设备也能用
 - 1.5 停止位在 termios 下不支持，按 2 位处理
 - 接收区键盘输入只在接收区获得焦点时发送到终端（Windows 版为全局拦截）
+
+### 已知限制
+
+标题栏由**窗口管理器**绘制，它不共享本进程的 fontconfig 配置。如果 WM 所在环境没有中文字体
+（典型场景：WSLg —— 它的 weston 跑在另一个发行版里且以 root 身份，看不到用户级配置），
+标题栏的中文会显示成方块，界面内部不受影响。两种处理方式：
+
+```bash
+SERIALTOOL_ASCII_TITLE=1 ./serial-tool    # 标题换成纯 ASCII：Charles Serial Tool
+# 或在有 root 的机器上装一个系统级中文字体：
+sudo apt install fonts-noto-cjk
+```
+
+调试时可加 `SERIALTOOL_DEBUG=1`，会打印实际选用的字体。
 

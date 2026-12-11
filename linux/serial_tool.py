@@ -26,6 +26,7 @@ import os
 import queue
 import re
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -102,6 +103,45 @@ _FONTCONFIG_TPL = """<?xml version="1.0"?>
 </fontconfig>
 """
 
+# 内置字体的持久化位置：让窗口管理器（标题栏）和其它程序也能用上中文字体
+FONT_STORE = os.path.join(os.path.expanduser("~"), ".local", "share", "serial-tool", "fonts")
+FONT_CONF_D = os.path.join(os.path.expanduser("~"), ".config", "fontconfig", "conf.d")
+FONT_CONF = os.path.join(FONT_CONF_D, "50-serial-tool.conf")
+
+
+def _install_bundled_fonts(src_dir):
+    """把内置字体复制到用户目录，并写一份用户级 fontconfig 配置。
+
+    只影响当前用户，不碰系统目录；删除这两个位置即可完全撤销。
+    设置 SERIALTOOL_NO_FONT_INSTALL=1 可跳过。
+    """
+    if os.environ.get("SERIALTOOL_NO_FONT_INSTALL"):
+        return False
+    try:
+        os.makedirs(FONT_STORE, exist_ok=True)
+        copied = 0
+        for name in sorted(os.listdir(src_dir)):
+            if not name.lower().endswith((".otf", ".ttf", ".ttc")):
+                continue
+            src = os.path.join(src_dir, name)
+            dst = os.path.join(FONT_STORE, name)
+            if not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(src):
+                shutil.copyfile(src, dst)
+            copied += 1
+        if not copied:
+            return False
+        os.makedirs(FONT_CONF_D, exist_ok=True)
+        if not os.path.exists(FONT_CONF):
+            with open(FONT_CONF, "w", encoding="utf-8") as f:
+                f.write('<?xml version="1.0"?>\n'
+                        '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n'
+                        '<fontconfig>\n  <dir>%s</dir>\n</fontconfig>\n' % FONT_STORE)
+            sys.stderr.write("已安装内置中文字体到 %s\n"
+                             "（撤销：删除该目录与 %s）\n" % (FONT_STORE, FONT_CONF))
+        return True
+    except Exception:
+        return False
+
 
 def _setup_bundled_fonts():
     """把打包进可执行文件的中文字体注册到 fontconfig。
@@ -114,6 +154,9 @@ def _setup_bundled_fonts():
     fdir = os.path.join(base, "fonts")
     if not os.path.isdir(fdir) or not os.listdir(fdir):
         return False
+    # 1) 持久化安装：窗口管理器标题栏 / 其它程序也能用
+    _install_bundled_fonts(fdir)
+    # 2) 进程内强制注册：保证本程序一定能用（即使上一步失败）
     try:
         cache = tempfile.mkdtemp(prefix="serialtool-fc-")
         conf = os.path.join(cache, "fonts.conf")
@@ -317,7 +360,12 @@ class TermScreen(object):
 class SerialTool(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(APP_TITLE)
+        # 标题栏由窗口管理器绘制，它不共享本进程的 fontconfig 配置；
+        # 若 WM 所在环境没有中文字体（如 WSLg），可用 SERIALTOOL_ASCII_TITLE=1 换成纯 ASCII 标题
+        if os.environ.get("SERIALTOOL_ASCII_TITLE"):
+            self.title("Charles Serial Tool")
+        else:
+            self.title(APP_TITLE)
 
         # ---- 运行状态 ----
         self.port_fd = None
@@ -345,6 +393,7 @@ class SerialTool(tk.Tk):
         # ---- SSH ----
         self._ssh_hosts = []
         self._ssh_alias = None
+        self._askpass_dir = None
 
         # ---- 字体：优先挑一个带中文字形的（否则中文会显示成方块） ----
         try:
@@ -494,8 +543,13 @@ class SerialTool(tk.Tk):
         self.ent_key.grid(row=3, column=1, sticky="we", padx=(6, 4), pady=2)
         ttk.Button(gb2, text="...", width=3, command=self._on_key_browse).grid(row=3, column=2, pady=2)
 
+        # 密码：只喂给 ssh 的 askpass，不写入 ~/.ssh/config、不写日志
+        ttk.Label(gb2, text="密码").grid(row=4, column=0, sticky="w", pady=2)
+        self.ent_pwd = ttk.Entry(gb2, font=self.font_mono, show="*")
+        self.ent_pwd.grid(row=4, column=1, columnspan=2, sticky="we", padx=(6, 0), pady=2)
+
         self.btn_ssh = ttk.Button(gb2, text="连接 SSH", command=self._on_ssh_click)
-        self.btn_ssh.grid(row=4, column=0, columnspan=3, sticky="we", pady=(6, 2))
+        self.btn_ssh.grid(row=5, column=0, columnspan=3, sticky="we", pady=(6, 2))
 
         # 弹性空白：把下面两组推到底部（与 Windows 版布局一致）
         tk.Frame(left).pack(fill="both", expand=True)
@@ -508,7 +562,7 @@ class SerialTool(tk.Tk):
         self.chk_ts = tk.BooleanVar(value=False)
         ttk.Checkbutton(gb3, text="时间戳", variable=self.chk_ts,
                         command=self._on_ts_toggle).grid(row=0, column=0, sticky="w", pady=2)
-        self.cmb_ts = ttk.Combobox(gb3, values=TS_FORMATS, state="disabled", width=12)
+        self.cmb_ts = ttk.Combobox(gb3, values=TS_FORMATS, state="disabled")
         self.cmb_ts.set(TS_FORMATS[0])
         self.cmb_ts.grid(row=0, column=1, sticky="we", padx=(6, 0), pady=2)
 
@@ -739,6 +793,31 @@ class SerialTool(tk.Tk):
             self.ent_key.delete(0, "end")
             self.ent_key.insert(0, path)
 
+    def _make_askpass(self):
+        """生成一个极小的 askpass 脚本，把密码交给 ssh。
+
+        密码只在环境变量里传给这个脚本：既不写进脚本文件，也不进 argv，
+        所以不会出现在 ~/.ssh/config、日志或 ps 输出里。
+        """
+        try:
+            d = tempfile.mkdtemp(prefix="serialtool-askpass-")
+            os.chmod(d, 0o700)
+            path = os.path.join(d, "askpass.sh")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n"
+                        "printf '%s\\n' \"$SERIALTOOL_SSH_PASSWORD\"\n")
+            os.chmod(path, 0o700)
+            self._askpass_dir = d
+            return path
+        except Exception:
+            self._askpass_dir = None
+            return None
+
+    def _cleanup_askpass(self):
+        d, self._askpass_dir = self._askpass_dir, None
+        if d:
+            shutil.rmtree(d, ignore_errors=True)
+
     def _on_ssh_click(self):
         if self.ssh_proc is not None:
             self._disconnect_ssh("SSH 已断开")
@@ -750,6 +829,7 @@ class SerialTool(tk.Tk):
         user = self.ent_user.get().strip()
         port = self.ent_port.get().strip() or "22"
         key = self.ent_key.get().strip()
+        password = self.ent_pwd.get()
         alias = self._ssh_alias
 
         if not alias and not host:
@@ -776,16 +856,30 @@ class SerialTool(tk.Tk):
                 args += ["-i", key]
             args.append("%s@%s" % (user, host))
 
+        # 填了密码：给 ssh 配一个 askpass 程序（零依赖，不需要 sshpass）
+        env = None
+        if password:
+            script = self._make_askpass()
+            if script:
+                env = os.environ.copy()
+                env["SSH_ASKPASS"] = script
+                env["SSH_ASKPASS_REQUIRE"] = "force"
+                env["SERIALTOOL_SSH_PASSWORD"] = password
+                env.pop("DISPLAY", None)      # askpass 走 force，不需要 X11
+
         try:
             self.ssh_proc = subprocess.Popen(args, stdin=subprocess.PIPE,
                                              stdout=subprocess.PIPE,
-                                             stderr=subprocess.PIPE, bufsize=0)
+                                             stderr=subprocess.PIPE,
+                                             bufsize=0, env=env)
         except FileNotFoundError:
             self.ssh_proc = None
+            self._cleanup_askpass()
             messagebox.showerror("错误", "未找到 ssh 命令，请安装 openssh-client")
             return
         except Exception as e:
             self.ssh_proc = None
+            self._cleanup_askpass()
             messagebox.showerror("错误", "SSH 连接失败: %s" % e)
             return
 
@@ -814,6 +908,7 @@ class SerialTool(tk.Tk):
                         f.close()
                 except Exception:
                     pass
+        self._cleanup_askpass()
         self.btn_ssh.configure(text="连接 SSH")
         self.lbl_status.configure(text=msg, foreground="gray")
 
@@ -1354,6 +1449,7 @@ class SerialTool(tk.Tk):
         self._stop_logging()
         if self.ssh_proc is not None:
             self._disconnect_ssh("SSH 已断开")
+        self._cleanup_askpass()
         if self.port_fd is not None:
             fd, self.port_fd = self.port_fd, None
             try:
