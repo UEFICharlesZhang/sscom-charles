@@ -1,0 +1,8 @@
+# Linux 下的脚本必须是 LF（CRLF 会让 #!/bin/bash\r 报 "bad interpreter"）
+*.sh text eol=lf
+*.py text eol=lf
+linux/** text eol=lf
+
+# Windows 批处理保持 CRLF
+*.bat text eol=crlf
+*.cs  text eol=crlf

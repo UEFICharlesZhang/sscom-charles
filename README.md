@@ -48,3 +48,62 @@ gen_icon3.exe    rem 输出 app.ico
 - SSH 地址下拉自动读取 `~/.ssh/config`，选择别名即自动填充
 - 新主机连接成功后自动追加到 config
 - 终端键盘输入直接发到串口/SSH（方向键/功能键为标准 VT100 序列）
+
+## Linux 版
+
+`linux/serial_tool.py` —— 单文件 Python 3 程序，功能与 Windows 版一致，**零第三方依赖**。
+
+| 项目 | 实现 |
+|------|------|
+| 串口 | 标准库 `termios` + `select`（不需要 pyserial） |
+| SSH | 系统 `ssh` 命令（密钥 / ssh-agent / 硬件密钥 sk- / ProxyJump / config 别名） |
+| 终端 | 网格模型 + tkinter `Text` 标签着色（与 Windows 版算法一致） |
+| 图标 | 代码内生成像素马里奥 PNG（标准库 zlib，无外部图片文件） |
+| 字体 | 打包版内置 Noto Sans Mono CJK SC（OFL）；源码运行时从系统字体里按优先级挑 |
+
+### 免安装单文件版（推荐）
+
+`linux/dist/serial-tool` —— 单个 ELF 可执行文件，**目标机器不需要装 Python**：
+
+```bash
+chmod +x serial-tool
+./serial-tool
+```
+
+- 约 44 MB（含 Python 解释器 + tkinter + **内置中文字体**），仅依赖系统 `libc/libdl/libpthread/libz`
+- glibc 需求 **>= 2.14**，CentOS 7 / Ubuntu 16.04 及以上可直接运行
+- **自带思源黑体等宽版 Noto Sans Mono CJK SC**（SIL OFL 1.1，约 16 MB）：
+  目标机器一个中文字体都没装也不会出现方块
+  - 覆盖 GBK 全部汉字（含生僻字）、繁体、制表符 `┌─└│█`、箭头、`✓` 等终端常用符号
+  - 启动时自动把内置字体注册到 fontconfig，并按优先级挑选界面/终端字体
+  - 系统已有中文字体时优先用系统的（内置字体只是兜底候选）
+  - 真的找不到中文字体时会在状态栏标红提示，而不是默默显示方块
+- 需要图形环境（`$DISPLAY` 或 `$WAYLAND_DISPLAY`）；无显示器时会给出中文提示并退出
+- 串口需要用户属于 `dialout` 组：`sudo usermod -aG dialout $USER`（重新登录生效）
+
+重新打包：
+
+```bash
+cd linux && ./build.sh      # 自动下载 portable Python（manylinux2014）+ PyInstaller
+```
+
+### 源码方式运行
+
+```bash
+# 依赖：python3 + tkinter（发行版仓库自带）
+sudo apt install python3-tk        # Debian/Ubuntu
+sudo dnf install python3-tkinter   # Fedora/RHEL
+sudo pacman -S tk                  # Arch
+
+python3 linux/serial_tool.py
+```
+
+### 与 Windows 版的差异
+
+- 不含 SSH 密码认证（Linux 下由系统 `ssh` 自行处理密钥/agent/交互）
+- 从下拉选择别名时，连接仍把别名交给 `ssh` 解析（Windows 版选别名后会改用 HostName，
+  导致 ProxyJump 等 config 项失效）
+- 串口下拉框可手动输入设备路径（如 `/dev/pts/3`），扫描不到的非标准设备也能用
+- 1.5 停止位在 termios 下不支持，按 2 位处理
+- 接收区键盘输入只在接收区获得焦点时发送到终端（Windows 版为全局拦截）
+

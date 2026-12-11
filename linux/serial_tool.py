@@ -1,0 +1,1381 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Charles 的串口调试小助手 —— Linux 版（单文件，零第三方依赖）
+
+依赖：
+    Python 3.6+ 与 tkinter
+    Debian/Ubuntu : sudo apt install python3-tk
+    Fedora/RHEL   : sudo dnf install python3-tkinter
+    Arch          : sudo pacman -S tk
+
+实现：
+    串口 : 纯标准库 termios + select（不依赖 pyserial）
+    SSH  : 系统 ssh 命令（密钥 / ssh-agent / 硬件密钥 sk- / ProxyJump / ~/.ssh/config 别名）
+    终端 : 网格模型（颜色 / 光标定位 / ANSI / OSC），渲染到 tkinter Text
+
+用法：
+    python3 serial_tool.py
+"""
+
+import base64
+import codecs
+import fcntl
+import glob
+import os
+import queue
+import re
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+from datetime import datetime
+
+try:
+    import tkinter as tk
+    from tkinter import ttk, messagebox, filedialog, font as tkfont
+except ImportError:
+    sys.stderr.write("未找到 tkinter，请安装 python3-tk（Debian/Ubuntu）或 python3-tkinter（Fedora/RHEL）\n")
+    raise SystemExit(1)
+
+try:
+    import termios
+except ImportError:
+    sys.stderr.write("此程序需要 Linux/Unix 环境（termios 模块）\n")
+    raise SystemExit(1)
+
+
+APP_TITLE = "Charles 的串口调试小助手"
+
+BAUD_RATES = [300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 56000,
+              57600, 115200, 128000, 230400, 256000, 460800, 921600, 2000000]
+
+DATA_BITS = [5, 6, 7, 8]
+STOP_BITS = ["1", "1.5", "2"]
+PARITIES = ["无", "奇校验", "偶校验", "标记", "空格"]
+FLOW_CTRL = ["无", "硬件", "Xon/Xoff", "硬件+Xon/Xoff"]
+TS_FORMATS = ["绝对时间 [HH:mm:ss.fff]", "高精度 [mm:ss.ffffff]"]
+
+# Linux 串口设备扫描模式
+PORT_PATTERNS = [
+    "/dev/ttyS*", "/dev/ttyUSB*", "/dev/ttyACM*", "/dev/ttyAMA*", "/dev/ttyTHS*",
+    "/dev/ttyXRUSB*", "/dev/ttyCH341*", "/dev/ttyGS*", "/dev/rfcomm*",
+    "/dev/serial/by-id/*",
+]
+
+# 终端 16 色（与 Windows 版 RTF 颜色表一致）；索引 0 = 默认色
+PAL = [""] + ["#%06X" % c for c in (
+    0x000000, 0xAA0000, 0x00AA00, 0xAA5500, 0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA,
+    0x555555, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF)]
+
+# DTR / RTS 调制解调器控制位（Linux ioctl）
+TIOCMGET = getattr(termios, "TIOCMGET", 0x5415)
+TIOCMSET = getattr(termios, "TIOCMSET", 0x5416)
+TIOCM_DTR = getattr(termios, "TIOCM_DTR", 0x002)
+TIOCM_RTS = getattr(termios, "TIOCM_RTS", 0x004)
+
+EOF = object()          # 队列哨兵：SSH 流结束
+
+# 界面字体候选（按优先级）；第一个在系统里存在的就会被采用。
+# 打包后的单文件版会把思源黑体等宽版一起带进去，所以即使系统一个中文字体都没有也能正常显示。
+UI_FAMILIES = [
+    "Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans SC", "WenQuanYi Micro Hei",
+    "Sarasa Gothic SC", "Microsoft YaHei", "PingFang SC", "WenQuanYi Zen Hei", "SimHei",
+    "Noto Sans Mono CJK SC",   # 打包内置：系统没有中文字体时的兜底
+    "Sans",
+]
+MONO_FAMILIES = [
+    "Noto Sans Mono CJK SC", "WenQuanYi Micro Hei Mono", "Source Han Mono SC",
+    "Sarasa Mono SC", "DejaVu Sans Mono", "Monospace",
+]
+
+_FONTCONFIG_TPL = """<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+  <dir>%(dir)s</dir>
+  <cachedir>%(cache)s</cachedir>
+</fontconfig>
+"""
+
+
+def _setup_bundled_fonts():
+    """把打包进可执行文件的中文字体注册到 fontconfig。
+
+    必须在创建 Tk 窗口之前调用（Xft 在初始化显示时就加载了 fontconfig 配置）。
+    """
+    base = getattr(sys, "_MEIPASS", None)
+    if not base:
+        return False
+    fdir = os.path.join(base, "fonts")
+    if not os.path.isdir(fdir) or not os.listdir(fdir):
+        return False
+    try:
+        cache = tempfile.mkdtemp(prefix="serialtool-fc-")
+        conf = os.path.join(cache, "fonts.conf")
+        with open(conf, "w", encoding="utf-8") as f:
+            f.write(_FONTCONFIG_TPL % {"dir": fdir, "cache": cache})
+        os.environ["FONTCONFIG_FILE"] = conf
+        return True
+    except Exception:
+        return False
+
+# 特殊键序列
+KEY_SEQ = {
+    "Home": "\x1b[H", "End": "\x1b[F", "Insert": "\x1b[2~", "Delete": "\x1b[3~",
+    "Prior": "\x1b[5~", "Next": "\x1b[6~", "Escape": "\x1b", "Tab": "\t",
+}
+FKEY_SEQ = {
+    "F1": "\x1bOP", "F2": "\x1bOQ", "F3": "\x1bOR", "F4": "\x1bOS",
+    "F5": "\x1b[15~", "F6": "\x1b[17~", "F7": "\x1b[18~", "F8": "\x1b[19~",
+    "F9": "\x1b[20~", "F10": "\x1b[21~", "F11": "\x1b[23~", "F12": "\x1b[24~",
+}
+
+# 像素马里奥图标（16x16），与 Windows 版 app.ico 一致
+MARIO = [
+    "....RRRRRRR.....",
+    "...RRRRRRRRRRR..",
+    "...BBBSSSKS.....",
+    "..BSBSSSSKSS....",
+    "..BSBBSSSSKS....",
+    "..BBSSSSSSKK....",
+    "...SSKKKKKK.....",
+    "..RRRRRUURRR....",
+    ".RRRRRRUURRRR...",
+    ".SSRRRUUUURRSS..",
+    ".SSSUUUUUUUSSS..",
+    ".SSUUUUUUUUUSS..",
+    "..UUUU...UUUU...",
+    "..UUU.....UUU...",
+    ".BBBBB...BBBBB..",
+    ".BBBBB...BBBBB..",
+]
+MARIO_COLORS = {
+    "R": (229, 37, 33),     # 红
+    "U": (21, 96, 173),     # 蓝
+    "B": (107, 62, 30),     # 棕
+    "S": (251, 199, 155),   # 肤色
+    "K": (26, 26, 26),      # 黑
+}
+
+
+def _png_bytes(width, height, rows):
+    """用标准库 zlib/struct 生成 PNG（支持 alpha），用于窗口图标。"""
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + r for r in rows)
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(raw, 9))
+    png += chunk(b"IEND", b"")
+    return png
+
+
+class TermScreen(object):
+    """网格终端模型（行 x 列 + 光标 + 属性），支持绝对定位与 SGR 颜色。"""
+
+    FG = 0x0F
+    BG = 0xF0
+    BOLD = 0x100
+    REV = 0x200
+
+    _ANSI = re.compile(r"^\[([?]*)([\d;]*)([A-Za-z~])")
+
+    def __init__(self):
+        self.rows = []
+        self.cur = []
+        self.Row = 0
+        self.Col = 0
+        self.attr = 0
+        self.Clear()
+
+    def Clear(self):
+        self.rows = [[]]
+        self.cur = self.rows[0]
+        self.Row = 0
+        self.Col = 0
+        self.attr = 0
+
+    def _ensure_row(self):
+        while len(self.rows) <= self.Row:
+            self.rows.append([])
+        if len(self.rows) > 1000:
+            del self.rows[0:500]
+            self.Row -= 500
+        self.cur = self.rows[self.Row]
+
+    def Put(self, c):
+        self._ensure_row()
+        while len(self.cur) < self.Col:
+            self.cur.append((" ", 0))
+        if self.Col < len(self.cur):
+            self.cur[self.Col] = (c, self.attr)
+        else:
+            self.cur.append((c, self.attr))
+        self.Col += 1
+
+    def LineFeed(self):
+        self.Row += 1
+        self.Col = 0
+        self._ensure_row()
+
+    def Backspace(self):
+        self._ensure_row()
+        if self.Col > 0:
+            self.Col -= 1
+        if self.Col < len(self.cur):
+            self.cur[self.Col] = (" ", 0)
+
+    @staticmethod
+    def _p(s, default):
+        try:
+            v = int(s)
+        except (TypeError, ValueError):
+            return default
+        return v if v != 0 else default
+
+    def HandleAnsi(self, seq):
+        m = self._ANSI.match(seq)
+        if not m:
+            return
+        if m.group(1) == "?":
+            return  # DEC 私有模式由调用方处理
+        params = m.group(2)
+        ps = params.split(";") if params else []
+        cmd = m.group(3)[0]
+
+        if cmd == "H":
+            self.Row = max(0, (self._p(ps[0], 1) if len(ps) > 0 else 1) - 1)
+            self.Col = max(0, (self._p(ps[1], 1) if len(ps) > 1 else 1) - 1)
+            self._ensure_row()
+        elif cmd == "A":
+            self.Row = max(0, self.Row - (self._p(ps[0], 1) if ps else 1))
+            self._ensure_row()
+        elif cmd == "B":
+            self.Row += (self._p(ps[0], 1) if ps else 1)
+            self._ensure_row()
+        elif cmd == "C":
+            self.Col += (self._p(ps[0], 1) if ps else 1)
+        elif cmd == "D":
+            self.Col = max(0, self.Col - (self._p(ps[0], 1) if ps else 1))
+        elif cmd == "J":
+            j = self._p(ps[0], 0) if ps else 0
+            if j in (2, 3):
+                self.Clear()
+            elif j == 0:
+                self._ensure_row()
+                if len(self.cur) > self.Col:
+                    del self.cur[self.Col:]
+                while len(self.rows) > self.Row + 1:
+                    self.rows.pop()
+        elif cmd == "K":
+            k = self._p(ps[0], 0) if ps else 0
+            self._ensure_row()
+            if k == 0:
+                if len(self.cur) > self.Col:
+                    del self.cur[self.Col:]
+            elif k == 1:
+                for i in range(min(self.Col, len(self.cur))):
+                    self.cur[i] = (" ", 0)
+            else:
+                self.cur[:] = []
+        elif cmd == "m":
+            if not ps:
+                self.ApplySgr(0)
+            else:
+                for pv in ps:
+                    self.ApplySgr(self._p(pv, 0))
+
+    def ApplySgr(self, v):
+        if v == 0:
+            self.attr = 0
+        elif v == 1:
+            self.attr |= self.BOLD
+        elif v == 7:
+            self.attr |= self.REV
+        elif v == 27:
+            self.attr &= ~self.REV
+        elif 30 <= v <= 37:
+            self.attr = (self.attr & ~self.FG) | (v - 29)
+        elif 40 <= v <= 47:
+            self.attr = (self.attr & ~self.BG) | ((v - 39) << 4)
+        elif v == 39:
+            self.attr &= ~self.FG
+        elif v == 49:
+            self.attr &= ~self.BG
+        elif 90 <= v <= 97:
+            self.attr = (self.attr & ~self.FG) | (v - 89 + 8)
+        elif 100 <= v <= 107:
+            self.attr = (self.attr & ~self.BG) | ((v - 99 + 8) << 4)
+
+
+class SerialTool(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_TITLE)
+
+        # ---- 运行状态 ----
+        self.port_fd = None
+        self.ssh_proc = None
+        self.rx_count = 0
+        self.tx_count = 0
+        self.closing = False
+        self.decoder = None
+        self.log_file = None
+        self.q = queue.Queue()
+        self._t0 = time.perf_counter()
+
+        # ---- 终端状态 ----
+        self.term = TermScreen()
+        self._esc = False
+        self._osc = False
+        self._osc_st = False
+        self._seq = None
+        self._app_mode = False
+        self._ts_pending = True
+        self._dirty = False
+        self._last_render = 0.0
+        self._tags = set()
+
+        # ---- SSH ----
+        self._ssh_hosts = []
+        self._ssh_alias = None
+
+        # ---- 字体：优先挑一个带中文字形的（否则中文会显示成方块） ----
+        try:
+            fams = set(tkfont.families(self))
+        except tk.TclError:
+            fams = set()
+        self.ui_family = next((f for f in UI_FAMILIES if f in fams), None)
+        self.mono_family = next((f for f in MONO_FAMILIES if f in fams), None)
+        # 只有在候选里真的命中了中文字体才算 OK（"Sans"/"Monospace" 是兜底，不算）
+        self.cjk_ok = any(f in fams for f in UI_FAMILIES if f != "Sans")
+        if self.mono_family is None:
+            self.mono_family = "Monospace"
+        if self.ui_family is None:
+            self.ui_family = "Sans"
+
+        self.font_mono = tkfont.Font(family=self.mono_family, size=10)
+        self.font_mono_bold = tkfont.Font(family=self.mono_family, size=10, weight="bold")
+        self.font_ui = tkfont.Font(family=self.ui_family, size=10)
+
+        if os.environ.get("SERIALTOOL_DEBUG"):
+            sys.stderr.write("font: ui=%s mono=%s cjk_ok=%s\n" %
+                             (self.ui_family, self.mono_family, self.cjk_ok))
+
+        try:
+            style = ttk.Style(self)
+            style.configure(".", font=self.font_ui)
+            style.configure("TLabel", font=self.font_ui)
+            style.configure("TCheckbutton", font=self.font_ui)
+            style.configure("TButton", font=self.font_ui)
+            style.configure("TCombobox", font=self.font_ui)
+            style.configure("TEntry", font=self.font_ui)
+            style.configure("TLabelframe.Label", font=self.font_ui)
+        except tk.TclError:
+            pass
+
+        self._build_ui()
+        self._load_ports()
+        self._load_ssh_hosts()
+        if not self.cjk_ok:
+            sys.stderr.write(
+                "提示：系统里没有找到中文字体，界面和终端里的中文会显示成方块。\n"
+                "      安装任一中文字体即可，例如：\n"
+                "      sudo apt install fonts-wqy-microhei   # 或 fonts-noto-cjk\n")
+            self.lbl_status.configure(text="未找到中文字体，中文将显示为方块", foreground="red")
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(30, self._tick)
+
+    # ------------------------------------------------------------------ UI
+    def _make_icon(self, scale=8):
+        size = 16 * scale
+        rows = []
+        for y in range(16):
+            line = bytearray()
+            row = MARIO[y]
+            for x in range(16):
+                ch = row[x] if x < len(row) else "."
+                rgb = MARIO_COLORS.get(ch)
+                px = bytes(rgb) + b"\xff" if rgb else b"\x00\x00\x00\x00"
+                line += px * scale
+            for _ in range(scale):
+                rows.append(bytes(line))
+        png = _png_bytes(size, size, rows)
+        return tk.PhotoImage(data=base64.b64encode(png).decode("ascii"))
+
+    def _build_ui(self):
+        try:
+            self._icon = self._make_icon()
+            self.iconphoto(True, self._icon)
+        except Exception:
+            pass
+
+        main = ttk.Frame(self, padding=8)
+        main.pack(fill="both", expand=True)
+
+        # ---------- 左侧控制面板 ----------
+        left = tk.Frame(main, bd=1, relief="solid")
+        left.pack(side="left", fill="y", padx=(0, 8))
+
+        # 串口设置
+        gb1 = ttk.LabelFrame(left, text="串口设置", padding=6)
+        gb1.pack(fill="x", padx=6, pady=(6, 0))
+        gb1.columnconfigure(1, weight=1)
+
+        ttk.Label(gb1, text="串口号").grid(row=0, column=0, sticky="w", pady=2)
+        self.cmb_port = ttk.Combobox(gb1, width=10)
+        self.cmb_port.grid(row=0, column=1, sticky="we", padx=(6, 4), pady=2)
+        self.btn_refresh = ttk.Button(gb1, text="刷新", width=5, command=self._load_ports)
+        self.btn_refresh.grid(row=0, column=2, pady=2)
+
+        ttk.Label(gb1, text="波特率").grid(row=1, column=0, sticky="w", pady=2)
+        self.cmb_baud = ttk.Combobox(gb1, values=BAUD_RATES, state="readonly")
+        self.cmb_baud.set(115200)
+        self.cmb_baud.grid(row=1, column=1, columnspan=2, sticky="we", padx=(6, 0), pady=2)
+
+        ttk.Label(gb1, text="数据位").grid(row=2, column=0, sticky="w", pady=2)
+        self.cmb_databits = ttk.Combobox(gb1, values=DATA_BITS, state="readonly")
+        self.cmb_databits.set(8)
+        self.cmb_databits.grid(row=2, column=1, columnspan=2, sticky="we", padx=(6, 0), pady=2)
+
+        ttk.Label(gb1, text="停止位").grid(row=3, column=0, sticky="w", pady=2)
+        self.cmb_stopbits = ttk.Combobox(gb1, values=STOP_BITS, state="readonly")
+        self.cmb_stopbits.set("1")
+        self.cmb_stopbits.grid(row=3, column=1, columnspan=2, sticky="we", padx=(6, 0), pady=2)
+
+        ttk.Label(gb1, text="校验位").grid(row=4, column=0, sticky="w", pady=2)
+        self.cmb_parity = ttk.Combobox(gb1, values=PARITIES, state="readonly")
+        self.cmb_parity.set(PARITIES[0])
+        self.cmb_parity.grid(row=4, column=1, columnspan=2, sticky="we", padx=(6, 0), pady=2)
+
+        ttk.Label(gb1, text="流控").grid(row=5, column=0, sticky="w", pady=2)
+        self.cmb_flow = ttk.Combobox(gb1, values=FLOW_CTRL, state="readonly")
+        self.cmb_flow.set(FLOW_CTRL[0])
+        self.cmb_flow.grid(row=5, column=1, columnspan=2, sticky="we", padx=(6, 0), pady=2)
+
+        self.chk_dtr = tk.BooleanVar(value=False)
+        self.chk_rts = tk.BooleanVar(value=False)
+        ttk.Checkbutton(gb1, text="DTR", variable=self.chk_dtr,
+                        command=self._apply_modem).grid(row=6, column=0, sticky="w", pady=2)
+        ttk.Checkbutton(gb1, text="RTS", variable=self.chk_rts,
+                        command=self._apply_modem).grid(row=6, column=1, sticky="w", pady=2)
+
+        self.btn_open = ttk.Button(gb1, text="打开串口", command=self._on_open_click)
+        self.btn_open.grid(row=7, column=0, columnspan=3, sticky="we", pady=(6, 2))
+
+        # SSH 连接
+        gb2 = ttk.LabelFrame(left, text="SSH 连接", padding=6)
+        gb2.pack(fill="x", padx=6, pady=(6, 0))
+        gb2.columnconfigure(1, weight=1)
+
+        ttk.Label(gb2, text="地址").grid(row=0, column=0, sticky="w", pady=2)
+        self.cmb_host = ttk.Combobox(gb2, font=self.font_mono)
+        self.cmb_host.grid(row=0, column=1, columnspan=2, sticky="we", padx=(6, 0), pady=2)
+        self.cmb_host.bind("<<ComboboxSelected>>", self._on_ssh_host_selected)
+        self.cmb_host.bind("<KeyRelease>", self._on_host_typed)
+
+        ttk.Label(gb2, text="用户").grid(row=1, column=0, sticky="w", pady=2)
+        self.ent_user = ttk.Entry(gb2, font=self.font_mono)
+        self.ent_user.grid(row=1, column=1, columnspan=2, sticky="we", padx=(6, 0), pady=2)
+
+        ttk.Label(gb2, text="端口").grid(row=2, column=0, sticky="w", pady=2)
+        self.ent_port = ttk.Entry(gb2, font=self.font_mono)
+        self.ent_port.insert(0, "22")
+        self.ent_port.grid(row=2, column=1, columnspan=2, sticky="we", padx=(6, 0), pady=2)
+
+        ttk.Label(gb2, text="密钥").grid(row=3, column=0, sticky="w", pady=2)
+        self.ent_key = ttk.Entry(gb2, font=self.font_mono)
+        self.ent_key.grid(row=3, column=1, sticky="we", padx=(6, 4), pady=2)
+        ttk.Button(gb2, text="...", width=3, command=self._on_key_browse).grid(row=3, column=2, pady=2)
+
+        self.btn_ssh = ttk.Button(gb2, text="连接 SSH", command=self._on_ssh_click)
+        self.btn_ssh.grid(row=4, column=0, columnspan=3, sticky="we", pady=(6, 2))
+
+        # 弹性空白：把下面两组推到底部（与 Windows 版布局一致）
+        tk.Frame(left).pack(fill="both", expand=True)
+
+        # 显示选项
+        gb3 = ttk.LabelFrame(left, text="显示选项", padding=6)
+        gb3.pack(fill="x", padx=6, pady=(6, 0))
+        gb3.columnconfigure(1, weight=1)
+
+        self.chk_ts = tk.BooleanVar(value=False)
+        ttk.Checkbutton(gb3, text="时间戳", variable=self.chk_ts,
+                        command=self._on_ts_toggle).grid(row=0, column=0, sticky="w", pady=2)
+        self.cmb_ts = ttk.Combobox(gb3, values=TS_FORMATS, state="disabled", width=12)
+        self.cmb_ts.set(TS_FORMATS[0])
+        self.cmb_ts.grid(row=0, column=1, sticky="we", padx=(6, 0), pady=2)
+
+        self.chk_hex = tk.BooleanVar(value=False)
+        ttk.Checkbutton(gb3, text="HEX显示", variable=self.chk_hex).grid(row=1, column=0, sticky="w", pady=2)
+
+        # 数据管理
+        gb4 = ttk.LabelFrame(left, text="数据管理", padding=6)
+        gb4.pack(fill="x", padx=6, pady=(6, 6))
+        gb4.columnconfigure(0, weight=1)
+        gb4.columnconfigure(1, weight=1)
+
+        ttk.Button(gb4, text="清空接收", command=self._on_clear).grid(row=0, column=0, sticky="we", padx=(0, 3), pady=2)
+        ttk.Button(gb4, text="保存数据", command=self._on_save_rx).grid(row=0, column=1, sticky="we", padx=(3, 0), pady=2)
+
+        self.chk_log = tk.BooleanVar(value=False)
+        ttk.Checkbutton(gb4, text="记录日志", variable=self.chk_log,
+                        command=self._on_log_changed).grid(row=1, column=0, sticky="w", pady=2)
+        self.path_var = tk.StringVar(value="当前目录")
+        self.ent_path = ttk.Entry(gb4, textvariable=self.path_var, state="readonly", width=8)
+        self.ent_path.grid(row=1, column=1, sticky="we", padx=(6, 4), pady=2)
+        ttk.Button(gb4, text="...", width=3, command=self._on_browse).grid(row=1, column=2, pady=2)
+
+        # ---------- 右侧接收区 ----------
+        right = ttk.LabelFrame(main, text="接收区", padding=6)
+        right.pack(side="left", fill="both", expand=True)
+        right.rowconfigure(0, weight=1)
+        right.columnconfigure(0, weight=1)
+
+        self.txt = tk.Text(right, width=80, height=50, wrap="word", font=self.font_mono,
+                           undo=False, maxundo=0, padx=4, pady=2)
+        vsb = ttk.Scrollbar(right, orient="vertical", command=self.txt.yview)
+        self.txt.configure(yscrollcommand=vsb.set)
+        self.txt.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+
+        self.txt.bind("<KeyPress>", self._on_key)
+        self.txt.bind("<Button-3>", self._on_ctx_menu)
+
+        self.ctx = tk.Menu(self, tearoff=0, font=self.font_ui)
+        self.ctx.add_command(label="复制", command=self._copy_selection)
+        self.ctx.add_command(label="粘贴到终端", command=self._ctx_paste)
+        self.ctx.add_command(label="全选", command=self._select_all)
+
+        # ---------- 状态栏 ----------
+        bar = ttk.Frame(self)
+        bar.pack(side="bottom", fill="x")
+        self.lbl_status = ttk.Label(bar, text="串口未打开", foreground="gray")
+        self.lbl_status.pack(side="left", padx=8, pady=2)
+        self.lbl_rx = ttk.Label(bar, text="接收: 0")
+        self.lbl_rx.pack(side="left", padx=8, pady=2)
+        self.lbl_tx = ttk.Label(bar, text="发送: 0")
+        self.lbl_tx.pack(side="left", padx=8, pady=2)
+
+        # ---------- 尺寸：80x50 终端，超出屏幕则压缩行数 ----------
+        self.update_idletasks()
+        avail = self.winfo_screenheight() - 60
+        if self.winfo_reqheight() > avail:
+            line_h = max(1, self.font_mono.metrics("linespace"))
+            over = self.winfo_reqheight() - avail
+            new_rows = max(10, int(self.txt.cget("height")) - int(over // line_h) - 1)
+            self.txt.configure(height=new_rows)
+            self.update_idletasks()
+
+        self.minsize(600, self.winfo_reqheight())
+        self.geometry("%dx%d" % (self.winfo_reqwidth(), self.winfo_reqheight()))
+
+    def _on_ts_toggle(self):
+        self.cmb_ts.configure(state="readonly" if self.chk_ts.get() else "disabled")
+
+    def _set_config_enabled(self, enabled):
+        self.cmb_port.configure(state="normal" if enabled else "disabled")
+        self.btn_refresh.configure(state="normal" if enabled else "disabled")
+        for w in (self.cmb_baud, self.cmb_databits, self.cmb_stopbits,
+                  self.cmb_parity, self.cmb_flow):
+            w.configure(state="readonly" if enabled else "disabled")
+
+
+    # ------------------------------------------------------------ 串口
+    def _load_ports(self):
+        current = self.cmb_port.get()
+        ports = set()
+        for pattern in PORT_PATTERNS:
+            for p in glob.glob(pattern):
+                try:
+                    if os.path.exists(p):
+                        ports.add(p)
+                except OSError:
+                    pass
+        items = sorted(ports)
+        self.cmb_port["values"] = items
+        if current in items:
+            self.cmb_port.set(current)
+        elif items:
+            self.cmb_port.set(items[0])
+
+    def _configure_port(self, fd):
+        baud = int(self.cmb_baud.get())
+        baud_const = getattr(termios, "B%d" % baud, None)
+        if baud_const is None:
+            raise ValueError("不支持的波特率: %d" % baud)
+
+        attrs = termios.tcgetattr(fd)
+        iflag, oflag, cflag, lflag, _ispeed, _ospeed, cc = attrs
+
+        # 原始模式
+        iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK | termios.ISTRIP |
+                   termios.INLCR | termios.IGNCR | termios.ICRNL |
+                   termios.IXON | termios.IXOFF)
+        oflag &= ~termios.OPOST
+        lflag &= ~(termios.ECHO | termios.ECHONL | termios.ICANON |
+                   termios.ISIG | termios.IEXTEN)
+        cflag &= ~(termios.CSIZE | termios.PARENB | termios.PARODD | termios.CSTOPB)
+        cflag &= ~getattr(termios, "CRTSCTS", 0)
+
+        cflag |= {5: termios.CS5, 6: termios.CS6,
+                  7: termios.CS7, 8: termios.CS8}[int(self.cmb_databits.get())]
+
+        # 1.5 停止位在 termios 下不支持，按 2 位处理
+        if self.cmb_stopbits.get() in ("1.5", "2"):
+            cflag |= termios.CSTOPB
+
+        p = PARITIES.index(self.cmb_parity.get())
+        cmspar = getattr(termios, "CMSPAR", 0)
+        if p == 1:
+            cflag |= termios.PARENB | termios.PARODD
+        elif p == 2:
+            cflag |= termios.PARENB
+        elif p == 3:
+            cflag |= termios.PARENB | termios.PARODD | cmspar
+        elif p == 4:
+            cflag |= termios.PARENB | cmspar
+
+        f = FLOW_CTRL.index(self.cmb_flow.get())
+        if f in (1, 3):
+            cflag |= getattr(termios, "CRTSCTS", 0)
+        if f in (2, 3):
+            iflag |= termios.IXON | termios.IXOFF
+
+        cc[termios.VMIN] = 0
+        cc[termios.VTIME] = 0
+
+        termios.tcsetattr(fd, termios.TCSANOW,
+                          [iflag, oflag, cflag, lflag, baud_const, baud_const, cc])
+
+    def _apply_modem(self):
+        if self.port_fd is None:
+            return
+        try:
+            bits = struct.unpack("I", fcntl.ioctl(self.port_fd, TIOCMGET, struct.pack("I", 0)))[0]
+            bits = bits | TIOCM_DTR if self.chk_dtr.get() else bits & ~TIOCM_DTR
+            bits = bits | TIOCM_RTS if self.chk_rts.get() else bits & ~TIOCM_RTS
+            fcntl.ioctl(self.port_fd, TIOCMSET, struct.pack("I", bits))
+        except OSError:
+            pass
+
+    def _on_open_click(self):
+        if self.port_fd is not None:
+            self._close_port()
+            return
+        dev = self.cmb_port.get().strip()
+        if not dev:
+            messagebox.showwarning("提示", "请选择串口")
+            return
+        if self.ssh_proc is not None:
+            self._disconnect_ssh("已断开 SSH")
+
+        try:
+            fd = os.open(dev, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        except OSError as e:
+            messagebox.showerror("错误", "打开串口失败: %s" % e)
+            return
+        try:
+            self._configure_port(fd)
+        except Exception as e:
+            os.close(fd)
+            messagebox.showerror("错误", "配置串口失败: %s" % e)
+            return
+
+        self.port_fd = fd
+        self.decoder = codecs.getincrementaldecoder("gbk")(errors="replace")
+        self._t0 = time.perf_counter()
+        self._reset_terminal_state()
+        self._apply_modem()
+
+        self.btn_open.configure(text="关闭串口")
+        self.lbl_status.configure(
+            text="已打开 %s %s,%s,%s,%s" % (dev, self.cmb_baud.get(), self.cmb_databits.get(),
+                                            self.cmb_parity.get(), self.cmb_stopbits.get()),
+            foreground="green")
+        self._set_config_enabled(False)
+        threading.Thread(target=self._serial_reader, args=(fd,), daemon=True).start()
+        self.txt.focus_set()
+
+    def _close_port(self):
+        fd, self.port_fd = self.port_fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self._stop_logging()
+        self.btn_open.configure(text="打开串口")
+        self.lbl_status.configure(text="串口未打开", foreground="gray")
+        self._set_config_enabled(True)
+
+    def _serial_reader(self, fd):
+        while not self.closing and self.port_fd == fd:
+            try:
+                r, _, _ = select.select([fd], [], [], 0.2)
+            except (OSError, ValueError):
+                break
+            if not r:
+                continue
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                break
+            if not data:
+                continue
+            self.rx_count += len(data)
+            self.q.put(data)
+
+    # ------------------------------------------------------------- SSH
+    def _on_key_browse(self):
+        path = filedialog.askopenfilename(title="选择私钥文件")
+        if path:
+            self.ent_key.delete(0, "end")
+            self.ent_key.insert(0, path)
+
+    def _on_ssh_click(self):
+        if self.ssh_proc is not None:
+            self._disconnect_ssh("SSH 已断开")
+            return
+        if self.port_fd is not None:
+            self._close_port()
+
+        host = self.cmb_host.get().strip()
+        user = self.ent_user.get().strip()
+        port = self.ent_port.get().strip() or "22"
+        key = self.ent_key.get().strip()
+        alias = self._ssh_alias
+
+        if not alias and not host:
+            messagebox.showwarning("提示", "请输入地址")
+            return
+        if not alias and not user:
+            messagebox.showwarning("提示", "请输入用户")
+            return
+        try:
+            port_num = int(port)
+        except ValueError:
+            port_num = 22
+        if port_num <= 0:
+            port_num = 22
+        dest = "%s@%s:%d" % (user, host, port_num) if user else (alias or host)
+
+        args = ["ssh", "-tt", "-o", "StrictHostKeyChecking=accept-new"]
+        if alias:
+            args.append(alias)          # 别名：完全交给 ~/.ssh/config
+        else:
+            if port_num != 22:
+                args += ["-p", str(port_num)]
+            if key:
+                args += ["-i", key]
+            args.append("%s@%s" % (user, host))
+
+        try:
+            self.ssh_proc = subprocess.Popen(args, stdin=subprocess.PIPE,
+                                             stdout=subprocess.PIPE,
+                                             stderr=subprocess.PIPE, bufsize=0)
+        except FileNotFoundError:
+            self.ssh_proc = None
+            messagebox.showerror("错误", "未找到 ssh 命令，请安装 openssh-client")
+            return
+        except Exception as e:
+            self.ssh_proc = None
+            messagebox.showerror("错误", "SSH 连接失败: %s" % e)
+            return
+
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._reset_terminal_state()
+        self.btn_ssh.configure(text="断开 SSH")
+        self.lbl_status.configure(text="SSH: " + dest, foreground="green")
+
+        for f in (self.ssh_proc.stdout, self.ssh_proc.stderr):
+            threading.Thread(target=self._ssh_reader, args=(f,), daemon=True).start()
+
+        if not alias:
+            self._append_host_to_config(host, user, port, key)
+        self.txt.focus_set()
+
+    def _disconnect_ssh(self, msg):
+        p, self.ssh_proc = self.ssh_proc, None
+        if p is not None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+            for f in (p.stdin, p.stdout, p.stderr):
+                try:
+                    if f:
+                        f.close()
+                except Exception:
+                    pass
+        self.btn_ssh.configure(text="连接 SSH")
+        self.lbl_status.configure(text=msg, foreground="gray")
+
+    def _ssh_reader(self, f):
+        try:
+            fileno = f.fileno()
+        except Exception:
+            return
+        while not self.closing and self.ssh_proc is not None:
+            try:
+                r, _, _ = select.select([fileno], [], [], 0.2)
+            except (OSError, ValueError):
+                break
+            if not r:
+                continue
+            try:
+                data = os.read(fileno, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            self.rx_count += len(data)
+            self.q.put(data)
+        self.q.put(EOF)
+
+    # ---------------------------------------------------------- 收发
+    def _comms_open(self):
+        return self.port_fd is not None or self.ssh_proc is not None
+
+    def _send_text(self, s):
+        if self.port_fd is not None:
+            try:
+                os.write(self.port_fd, s.encode("gbk", "replace"))
+            except OSError:
+                pass
+            return
+        if self.ssh_proc is not None:
+            try:
+                self.ssh_proc.stdin.write(s.encode("utf-8", "replace"))
+                self.ssh_proc.stdin.flush()
+            except Exception:
+                pass
+
+    def _send_bytes(self, data):
+        if self.port_fd is not None:
+            try:
+                os.write(self.port_fd, data)
+            except OSError:
+                pass
+            return
+        if self.ssh_proc is not None:
+            try:
+                self.ssh_proc.stdin.write(data)
+                self.ssh_proc.stdin.flush()
+            except Exception:
+                pass
+
+    def _bump_tx(self, n):
+        self.tx_count += n
+        self.lbl_tx.configure(text="发送: %d" % self.tx_count)
+
+    def _tick(self):
+        try:
+            while True:
+                item = self.q.get_nowait()
+                if item is EOF:
+                    self._disconnect_ssh("SSH 已断开")
+                else:
+                    self._append_receive(item)
+        except queue.Empty:
+            pass
+
+        now = time.perf_counter()
+        if self._dirty and now - self._last_render >= 0.04:
+            self._dirty = False
+            self._last_render = now
+            self._render_terminal()
+        self.after(30, self._tick)
+
+
+    # ------------------------------------------------------ 接收与终端
+    def _reset_terminal_state(self):
+        self._esc = False
+        self._osc = False
+        self._osc_st = False
+        self._seq = None
+        self._app_mode = False
+        self._ts_pending = True
+        self.term.Clear()
+        self._dirty = True
+
+    def _decode(self, data):
+        if self.decoder is None:
+            self.decoder = codecs.getincrementaldecoder("gbk")(errors="replace")
+        return self.decoder.decode(data)
+
+    def _append_receive(self, data):
+        if self.chk_hex.get():
+            ts = self._timestamp_now()
+            line = ts + " ".join("%02X" % b for b in data) + "\n"
+            self.txt.insert("end", line)
+            self.txt.see("end")
+            self._write_log(line)
+        else:
+            s = self._decode(data)
+            self._write_log(s)
+            self._process_terminal(s)
+        self.lbl_rx.configure(text="接收: %d" % self.rx_count)
+
+    def _timestamp_now(self):
+        if not self.chk_ts.get():
+            return ""
+        if self.cmb_ts.current() == 1:
+            el = time.perf_counter() - self._t0
+            total_micros = int(el * 1000000)
+            micros = total_micros % 1000000
+            total_seconds = total_micros // 1000000
+            return "[%02d:%02d.%06d] " % (total_seconds // 60, total_seconds % 60, micros)
+        now = datetime.now()
+        return now.strftime("[%H:%M:%S.") + "%03d] " % (now.microsecond // 1000)
+
+    def _insert_timestamp(self):
+        if not self._ts_pending:
+            return
+        self._ts_pending = False
+        if not self.chk_ts.get():
+            return
+        ts = self._timestamp_now()
+        for ch in ts:
+            self.term.Put(ch)
+
+    def _reset_esc(self):
+        self._esc = False
+        self._osc = False
+        self._seq = None
+
+    def _process_terminal(self, s):
+        for c in s:
+            if self._osc_st:
+                self._osc_st = False
+                if c == "\\":
+                    continue                      # ESC \ (ST)
+
+            if self._esc:
+                self._seq.append(c)
+                if self._osc:
+                    if c == "\a":                 # BEL 结束 OSC
+                        self._reset_esc()
+                    elif c == "\x1b":
+                        self._reset_esc()
+                        self._osc_st = True
+                    elif len(self._seq) > 512:
+                        self._reset_esc()
+                    continue
+                if len(self._seq) == 1:
+                    if c == "]":
+                        self._osc = True
+                    continue                       # 首字符：[ ? P 等
+                if self._seq[0] == "[":
+                    if ("A" <= c <= "Z") or ("a" <= c <= "z") or c == "~":
+                        self._handle_ansi("".join(self._seq))
+                        self._reset_esc()
+                    elif len(self._seq) > 64:
+                        self._reset_esc()
+                else:
+                    self._reset_esc()              # 两字符转义（ESC 7 / ESC M ...）
+                continue
+
+            if c == "\x1b":
+                self._esc = True
+                self._osc = False
+                self._seq = []
+            elif c == "\r":
+                self.term.Col = 0
+            elif c == "\n":
+                self.term.LineFeed()
+                self._ts_pending = True
+            elif c in ("\b", "\x7f"):
+                self.term.Backspace()
+            elif c == "\t":
+                self._insert_timestamp()
+                for _ in range(4):
+                    self.term.Put(" ")
+            elif c >= " ":
+                self._insert_timestamp()
+                self.term.Put(c)
+        self._dirty = True
+
+    def _handle_ansi(self, seq):
+        if seq.startswith("[?1h"):
+            self._app_mode = True
+            return
+        if seq.startswith("[?1l"):
+            self._app_mode = False
+            return
+        self.term.HandleAnsi(seq)
+
+    def _tag_for(self, a):
+        fg = a & 0x0F
+        bg = (a >> 4) & 0x0F
+        bold = bool(a & TermScreen.BOLD)
+        if bold and fg > 0:
+            fg += 8
+        if a & TermScreen.REV:
+            fg, bg = bg, fg
+            if bg == 0:
+                bg = 8
+        name = "t%d_%d_%d" % (fg, bg, 1 if bold else 0)
+        if name not in self._tags:
+            kw = {}
+            if fg > 0:
+                kw["foreground"] = PAL[min(fg, 16)]
+            if bg > 0:
+                kw["background"] = PAL[min(bg, 16)]
+            if bold:
+                kw["font"] = self.font_mono_bold
+            self.txt.tag_configure(name, **kw)
+            self._tags.add(name)
+        return name
+
+    def _render_terminal(self):
+        txt = self.txt
+        sel = None
+        try:
+            if txt.tag_ranges("sel"):
+                sel = (txt.index("sel.first"), txt.index("sel.last"))
+        except tk.TclError:
+            sel = None
+
+        txt.delete("1.0", "end")
+        first = True
+        for row in self.term.rows:
+            if not first:
+                txt.insert("end", "\n")
+            first = False
+            i = 0
+            n = len(row)
+            while i < n:
+                a = row[i][1]
+                j = i
+                while j < n and row[j][1] == a:
+                    j += 1
+                txt.insert("end", "".join(c for c, _ in row[i:j]), (self._tag_for(a),))
+                i = j
+        txt.see("end")
+
+        if sel:
+            try:
+                txt.tag_add("sel", sel[0], sel[1])
+            except tk.TclError:
+                pass
+
+
+    # ---------------------------------------------------- 键盘与菜单
+    def _has_selection(self):
+        return bool(self.txt.tag_ranges("sel"))
+
+    def _copy_selection(self):
+        try:
+            s = self.txt.get("sel.first", "sel.last")
+        except tk.TclError:
+            return False
+        if not s:
+            return False
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(s)
+        except tk.TclError:
+            return False
+        return True
+
+    def _clipboard_get(self):
+        try:
+            return self.clipboard_get()
+        except tk.TclError:
+            return ""
+
+    def _select_all(self):
+        self.txt.tag_add("sel", "1.0", "end")
+
+    def _ctx_paste(self):
+        clip = self._clipboard_get()
+        if clip:
+            self._send_text(clip)
+            self._bump_tx(len(clip))
+
+    def _on_ctx_menu(self, event):
+        try:
+            self.ctx.entryconfigure("复制", state="normal" if self._has_selection() else "disabled")
+            self.ctx.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.ctx.grab_release()
+
+    def _on_key(self, event):
+        keysym = event.keysym
+        ctrl = bool(event.state & 0x0004)
+        alt = bool(event.state & (0x0008 | 0x0080))
+        shift = bool(event.state & 0x0001)
+        active = self._comms_open()
+
+        if keysym == "BackSpace":
+            if active:
+                self._send_bytes(b"\x08")
+                self._bump_tx(1)
+            return "break"
+
+        letter = keysym.lower()
+        if ctrl and not alt and not shift and len(letter) == 1 and "a" <= letter <= "z":
+            if letter == "c" and self._copy_selection():
+                return "break"                       # 有选中：复制
+            if letter == "v":                        # 粘贴到终端
+                clip = self._clipboard_get()
+                if clip and active:
+                    self._send_text(clip)
+                    self._bump_tx(len(clip))
+                return "break"
+            if letter == "a" and not active:
+                self._select_all()
+                return "break"
+            if active:                               # 其余 Ctrl+字母 -> 控制字符
+                self._send_bytes(bytes([ord(letter) - 96]))
+                self._bump_tx(1)
+            return "break"
+
+        if ctrl and not alt and not shift and keysym == "space":
+            if active:
+                self._send_bytes(b"\x00")
+                self._bump_tx(1)
+            return "break"
+
+        seq = None
+        if keysym == "Up":
+            seq = "\x1bOA" if self._app_mode else "\x1b[A"
+        elif keysym == "Down":
+            seq = "\x1bOB" if self._app_mode else "\x1b[B"
+        elif keysym == "Right":
+            seq = "\x1bOC" if self._app_mode else "\x1b[C"
+        elif keysym == "Left":
+            seq = "\x1bOD" if self._app_mode else "\x1b[D"
+        elif keysym in KEY_SEQ:
+            seq = KEY_SEQ[keysym]
+        elif keysym in FKEY_SEQ:
+            seq = FKEY_SEQ[keysym]
+        if seq is not None:
+            if active:
+                self._send_text(seq)
+                self._bump_tx(len(seq))
+            return "break"
+
+        ch = event.char
+        if ch in ("\r", "\n"):
+            if active:
+                self._send_text("\r")
+                self._bump_tx(1)
+            return "break"
+        if ch and len(ch) == 1 and ord(ch) >= 32:
+            if active:
+                self._send_text(ch)
+                self._bump_tx(1)
+            return "break"
+        return "break"
+
+    # ---------------------------------------------------- 数据管理
+    def _on_clear(self):
+        self.term.Clear()
+        self._esc = False
+        self._osc = False
+        self._osc_st = False
+        self._seq = None
+        self._ts_pending = True
+        self._dirty = True
+        self.txt.delete("1.0", "end")
+
+    def _save_dir(self):
+        d = self.path_var.get().strip()
+        if not d or d == "当前目录":
+            # 打包成单文件后 __file__ 在临时解压目录，必须改用可执行文件所在目录
+            if getattr(sys, "frozen", False):
+                return os.path.dirname(os.path.abspath(sys.executable))
+            return os.path.dirname(os.path.abspath(__file__))
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+        return d
+
+    def _port_name_for_file(self):
+        dev = self.cmb_port.get().strip()
+        return os.path.basename(dev) if dev else "COM"
+
+    def _on_browse(self):
+        d = filedialog.askdirectory(title="选择保存目录")
+        if d:
+            self.path_var.set(d)
+
+    def _on_save_rx(self):
+        path = os.path.join(self._save_dir(),
+                            "receive_%s_%s.txt" % (self._port_name_for_file(),
+                                                   datetime.now().strftime("%Y%m%d_%H%M%S")))
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.txt.get("1.0", "end-1c"))
+            self.lbl_status.configure(text="已保存: " + path, foreground="green")
+        except Exception as e:
+            messagebox.showerror("错误", "保存失败: %s" % e)
+
+    def _write_log(self, text):
+        if self.log_file is not None:
+            try:
+                self.log_file.write(text)
+                self.log_file.flush()
+            except Exception:
+                pass
+
+    def _on_log_changed(self):
+        if not self.chk_log.get():
+            self._stop_logging()
+            return
+        path = os.path.join(self._save_dir(),
+                            "log_%s_%s.log" % (self._port_name_for_file(),
+                                               datetime.now().strftime("%Y%m%d_%H%M%S")))
+        try:
+            self.log_file = open(path, "a", encoding="utf-8")
+            self.log_file.write("=== 串口日志 %s ===\n" %
+                                datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3])
+            if self.port_fd is not None:
+                self.log_file.write("端口: %s  波特率: %s  数据位: %s  停止位: %s  校验: %s\n" % (
+                    self.cmb_port.get(), self.cmb_baud.get(), self.cmb_databits.get(),
+                    self.cmb_stopbits.get(), self.cmb_parity.get()))
+            self.log_file.flush()
+            self.lbl_status.configure(text="日志记录中: " + path, foreground="blue")
+        except Exception as e:
+            messagebox.showerror("错误", "创建日志文件失败: %s" % e)
+            self.log_file = None
+            self.chk_log.set(False)
+
+    def _stop_logging(self):
+        f, self.log_file = self.log_file, None
+        if f is not None:
+            try:
+                f.write("\n")
+                f.write("=== 日志结束 %s ===\n" %
+                        datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3])
+                f.close()
+            except Exception:
+                pass
+        if self.chk_log.get():
+            self.chk_log.set(False)
+        if self.port_fd is not None:
+            self.lbl_status.configure(
+                text="已打开 %s %s,%s,%s,%s" % (self.cmb_port.get(), self.cmb_baud.get(),
+                                                self.cmb_databits.get(), self.cmb_parity.get(),
+                                                self.cmb_stopbits.get()),
+                foreground="green")
+
+    # ------------------------------------------------ ~/.ssh/config
+    def _load_ssh_hosts(self):
+        entries = []
+        path = os.path.expanduser("~/.ssh/config")
+        cur = []
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    for raw in f:
+                        line = raw.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        parts = re.split(r"[ \t=]+", line, 1)
+                        keyword = parts[0].lower()
+                        value = parts[1].strip() if len(parts) > 1 else ""
+                        if keyword == "host":
+                            cur = []
+                            for alias in value.split():
+                                if any(ch in alias for ch in "*?!"):
+                                    continue
+                                e = {"alias": alias, "hostname": "", "user": "",
+                                     "port": "", "key": "", "proxyjump": ""}
+                                cur.append(e)
+                                entries.append(e)
+                        elif cur:
+                            for e in cur:
+                                if keyword == "hostname":
+                                    e["hostname"] = value
+                                elif keyword == "user":
+                                    e["user"] = value
+                                elif keyword == "port":
+                                    e["port"] = value
+                                elif keyword == "proxyjump":
+                                    e["proxyjump"] = value
+                                elif keyword == "identityfile" and not e["key"]:
+                                    v = value
+                                    if v.startswith("~"):
+                                        v = os.path.join(os.path.expanduser("~"), v[1:].lstrip("/\\"))
+                                    e["key"] = v
+            except OSError:
+                pass
+        self._ssh_hosts = entries
+        self.cmb_host["values"] = [e["alias"] for e in entries]
+
+    def _on_ssh_host_selected(self, event=None):
+        alias = self.cmb_host.get()
+        for e in self._ssh_hosts:
+            if e["alias"] == alias:
+                self.cmb_host.set(e["hostname"] or e["alias"])
+                self.ent_user.delete(0, "end")
+                self.ent_user.insert(0, e["user"])
+                self.ent_port.delete(0, "end")
+                self.ent_port.insert(0, e["port"] or "22")
+                self.ent_key.delete(0, "end")
+                self.ent_key.insert(0, e["key"])
+                self._ssh_alias = e["alias"]   # 记住别名：连接时交给 ssh 解析
+                return
+        self._ssh_alias = None
+
+    def _on_host_typed(self, event=None):
+        self._ssh_alias = None               # 手动输入地址：按显式主机连接
+
+    def _append_host_to_config(self, host, user, port, key):
+        try:
+            for e in self._ssh_hosts:
+                if e["alias"] == host or e["hostname"] == host:
+                    return
+            path = os.path.expanduser("~/.ssh/config")
+            lines = ["", "Host " + host, "  HostName " + host, "  User " + user]
+            if port and port != "22":
+                lines.append("  Port " + port)
+            if key:
+                lines.append("  IdentityFile " + key)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            self._load_ssh_hosts()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ 退出
+    def _on_close(self):
+        self.closing = True
+        self._stop_logging()
+        if self.ssh_proc is not None:
+            self._disconnect_ssh("SSH 已断开")
+        if self.port_fd is not None:
+            fd, self.port_fd = self.port_fd, None
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.destroy()
+
+
+def main():
+    bundled = _setup_bundled_fonts()
+    try:
+        app = SerialTool()
+    except tk.TclError as e:
+        if "display" in str(e).lower():
+            sys.stderr.write(
+                "无法连接图形显示环境（$DISPLAY / $WAYLAND_DISPLAY 未设置）。\n"
+                "请在图形桌面下运行，或通过 ssh -X / VNC 转发后再启动。\n")
+            raise SystemExit(1)
+        raise
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()

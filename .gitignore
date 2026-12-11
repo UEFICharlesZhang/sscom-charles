@@ -5,3 +5,10 @@
 *.log
 *.txt
 *.ini
+
+# linux build output
+linux/build/
+linux/dist/
+linux/fonts/
+linux/*.spec
+linux/__pycache__/

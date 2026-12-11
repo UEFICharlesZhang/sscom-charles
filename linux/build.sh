@@ -1,0 +1,64 @@
+#!/bin/bash
+# 把 serial_tool.py 打包成单个可执行文件（目标机器无需安装 Python）
+#
+# 用法：
+#   ./build.sh
+# 产物：
+#   dist/serial-tool      （约 31 MB，glibc >= 2.14，CentOS 7 / Ubuntu 16.04 及以上可直接运行）
+#
+# 为什么要用 python-build-standalone：
+#   用发行版自带的 Python 打包会把二进制绑死到构建机的 glibc（例如 Debian 13 = 2.41），
+#   放到老系统上会报 GLIBC_2.xx not found。portable Python 是 manylinux2014 构建，
+#   只需要 glibc 2.17，再叠加 PyInstaller 的静态引导，实际要求降到 2.14。
+set -e
+
+cd "$(dirname "$0")"
+
+PY_DIR="${PY_DIR:-$HOME/pbs}"
+PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261210/cpython-3.12.16%2B20261210-x86_64-unknown-linux-gnu-install_only.tar.gz"
+PY="$PY_DIR/python/bin/python3"
+
+# 1. 准备带 tkinter 的 portable Python
+if [ ! -x "$PY" ]; then
+  echo "==> 下载 portable Python"
+  mkdir -p "$PY_DIR"
+  curl -L --fail -o "$PY_DIR/py.tar.gz" "$PY_URL"
+  tar xzf "$PY_DIR/py.tar.gz" -C "$PY_DIR"
+fi
+"$PY" -V
+
+if ! "$PY" -c "import tkinter" >/dev/null 2>&1; then
+  echo "错误：portable Python 缺少 tkinter" >&2
+  exit 1
+fi
+
+# 2. 中文字体：思源黑体等宽版 Noto Sans Mono CJK SC（SIL OFL 1.1，约 16 MB）
+#    目标机器一个中文字体都没装时也不会出现方块；覆盖 GBK 全部汉字 + 制表符/箭头等终端符号
+FONT_DIR="fonts"
+FONT_FILE="$FONT_DIR/NotoSansMonoCJKsc-Regular.otf"
+FONT_URL="https://github.com/notofonts/noto-cjk/raw/main"
+mkdir -p "$FONT_DIR"
+if [ ! -f "$FONT_FILE" ]; then
+  echo "==> 下载 Noto Sans Mono CJK SC"
+  curl -L --fail -o "$FONT_FILE" "$FONT_URL/Sans/Mono/NotoSansMonoCJKsc-Regular.otf"
+fi
+# OFL 要求随字体分发时附带许可文本
+if [ ! -f "$FONT_DIR/LICENSE-OFL.txt" ]; then
+  curl -L --fail -o "$FONT_DIR/LICENSE-OFL.txt" "$FONT_URL/Sans/LICENSE" || true
+fi
+
+# 3. PyInstaller
+echo "==> 安装 PyInstaller"
+"$PY" -m pip install -q --disable-pip-version-check pyinstaller
+
+# 4. 打包
+echo "==> 打包"
+rm -rf build dist serial-tool.spec
+"$PY" -m PyInstaller -F -y --clean --name serial-tool \
+  --add-data "$FONT_DIR:fonts" serial_tool.py
+
+echo
+echo "==> 完成"
+ls -lh dist/serial-tool
+echo "glibc 需求："
+objdump -T dist/serial-tool 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
