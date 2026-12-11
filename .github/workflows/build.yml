@@ -12,7 +12,8 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-windows:
+    name: Windows (csc.exe)
     runs-on: windows-latest
 
     steps:
@@ -36,27 +37,100 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CharlesTool
+          name: windows-exe
           path: CharlesTool.exe
           if-no-files-found: error
 
+  build-linux:
+    name: Linux (PyInstaller 单文件)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache portable Python and font
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/pbs
+            linux/fonts
+          key: linux-build-${{ runner.os }}-${{ hashFiles('linux/build.sh') }}
+          restore-keys: |
+            linux-build-${{ runner.os }}-
+
+      - name: Build single-file binary
+        run: bash linux/build.sh
+
+      - name: Verify output
+        run: |
+          set -e
+          test -x linux/dist/serial-tool
+          file linux/dist/serial-tool
+          ls -lh linux/dist/serial-tool
+          echo "--- glibc 需求 ---"
+          objdump -T linux/dist/serial-tool | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
+          echo "--- 依赖的系统库 ---"
+          ldd linux/dist/serial-tool | awk '{print $1}' | sort -u
+
+      - name: Smoke test (无显示器应给出中文提示并退出)
+        run: |
+          out=$(env -u DISPLAY -u WAYLAND_DISPLAY ./linux/dist/serial-tool 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "图形显示环境" || { echo "smoke test failed"; exit 1; }
+          echo "smoke test OK"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-bin
+          path: linux/dist/serial-tool
+          if-no-files-found: error
+
+  release:
+    name: 发布 Release（Windows + Linux）
+    needs: [ build-windows, build-linux ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-exe
+          path: dist-windows
+
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-bin
+          path: dist-linux
+
       - name: Create / update release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:GITHUB_REF -replace '^refs/tags/', ''
-          $asset = "CharlesTool-$tag.exe"
-          Copy-Item 'CharlesTool.exe' $asset
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
-            $title = "Charles 串口调试小助手 $tag"
-            if (Test-Path '.github/release-notes.md') {
-              gh release create $tag --notes-file '.github/release-notes.md' --title $title
-            } else {
-              gh release create $tag --generate-notes --title $title
-            }
-          }
-          gh release upload $tag $asset --clobber
-          "Released $asset"
+          set -e
+          tag="${GITHUB_REF#refs/tags/}"
+          win="CharlesTool-${tag}.exe"
+          lin="serial-tool-${tag}-linux-x86_64"
+
+          cp dist-windows/CharlesTool.exe "$win"
+          cp dist-linux/serial-tool "$lin"
+          chmod +x "$lin"
+          ls -lh "$win" "$lin"
+
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            title="Charles 串口调试小助手 $tag"
+            if [ -f .github/release-notes.md ]; then
+              gh release create "$tag" --notes-file .github/release-notes.md --title "$title"
+            else
+              gh release create "$tag" --generate-notes --title "$title"
+            fi
+          fi
+
+          gh release upload "$tag" "$win" "$lin" --clobber
+          echo "Released $win and $lin"
