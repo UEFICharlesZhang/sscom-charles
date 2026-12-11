@@ -1,5 +1,7 @@
 # Charles 的串口调试小助手
 
+[![Build](https://github.com/UEFICharlesZhang/sscom-charles/actions/workflows/build.yml/badge.svg)](https://github.com/UEFICharlesZhang/sscom-charles/actions/workflows/build.yml)
+
 Windows 串口 + SSH 二合一终端工具。
 
 ## 功能
