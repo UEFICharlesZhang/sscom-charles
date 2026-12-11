@@ -52,6 +52,12 @@ except ImportError:
 
 APP_TITLE = "Charles Serial Tool"
 
+# 弹窗标题同样由窗口管理器绘制（不共享本进程的 fontconfig），统一用纯 ASCII
+DLG_NOTICE = "Notice"
+DLG_ERROR = "Error"
+DLG_PICK_KEY = "Select Private Key File"
+DLG_PICK_DIR = "Select Log Directory"
+
 BAUD_RATES = [300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 56000,
               57600, 115200, 128000, 230400, 256000, 460800, 921600, 2000000]
 
@@ -410,6 +416,30 @@ class SerialTool(tk.Tk):
         self.font_mono_bold = tkfont.Font(family=self.mono_family, size=10, weight="bold")
         self.font_ui = tkfont.Font(family=self.ui_family, size=10)
 
+        # Tk 自带的命名字体（messagebox 正文用 TkCaptionFont、菜单/下拉列表用 TkDefaultFont 等）
+        # 默认指向系统字体，系统没有中文字体时弹窗正文又会变方块，这里统一改成本进程选中的字体
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
+                     "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont"):
+            try:
+                tkfont.nametofont(name, self).configure(family=self.ui_family)
+            except (tk.TclError, KeyError):
+                pass
+        try:
+            tkfont.nametofont("TkFixedFont", self).configure(family=self.mono_family)
+        except (tk.TclError, KeyError):
+            pass
+        # Tk 自带对话框（文件选择等）的按钮/标签文案走 msgcat，强制英文，
+        # 不依赖系统有没有中文字体
+        try:
+            self.tk.eval("package require msgcat")
+            self.tk.eval("::msgcat::mclocale en")
+        except tk.TclError:
+            pass
+
+        if not self.cjk_ok:
+            sys.stderr.write("警告：没有找到带中文字形的字体，界面中文可能显示成方块；"
+                             "请使用打包版（内置 Noto Sans Mono CJK SC）\n")
+
         if os.environ.get("SERIALTOOL_DEBUG"):
             sys.stderr.write("font: ui=%s mono=%s cjk_ok=%s\n" %
                              (self.ui_family, self.mono_family, self.cjk_ok))
@@ -722,7 +752,7 @@ class SerialTool(tk.Tk):
             return
         dev = self.cmb_port.get().strip()
         if not dev:
-            messagebox.showwarning("提示", "请选择串口")
+            messagebox.showwarning(DLG_NOTICE, "请选择串口")
             return
         if self.ssh_proc is not None:
             self._disconnect_ssh("已断开 SSH")
@@ -730,13 +760,13 @@ class SerialTool(tk.Tk):
         try:
             fd = os.open(dev, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         except OSError as e:
-            messagebox.showerror("错误", "打开串口失败: %s" % e)
+            messagebox.showerror(DLG_ERROR, "打开串口失败: %s" % e)
             return
         try:
             self._configure_port(fd)
         except Exception as e:
             os.close(fd)
-            messagebox.showerror("错误", "配置串口失败: %s" % e)
+            messagebox.showerror(DLG_ERROR, "配置串口失败: %s" % e)
             return
 
         self.port_fd = fd
@@ -785,7 +815,7 @@ class SerialTool(tk.Tk):
 
     # ------------------------------------------------------------- SSH
     def _on_key_browse(self):
-        path = filedialog.askopenfilename(title="选择私钥文件")
+        path = filedialog.askopenfilename(title=DLG_PICK_KEY)
         if path:
             self.ent_key.delete(0, "end")
             self.ent_key.insert(0, path)
@@ -830,10 +860,10 @@ class SerialTool(tk.Tk):
         alias = self._ssh_alias
 
         if not alias and not host:
-            messagebox.showwarning("提示", "请输入地址")
+            messagebox.showwarning(DLG_NOTICE, "请输入地址")
             return
         if not alias and not user:
-            messagebox.showwarning("提示", "请输入用户")
+            messagebox.showwarning(DLG_NOTICE, "请输入用户")
             return
         try:
             port_num = int(port)
@@ -872,12 +902,12 @@ class SerialTool(tk.Tk):
         except FileNotFoundError:
             self.ssh_proc = None
             self._cleanup_askpass()
-            messagebox.showerror("错误", "未找到 ssh 命令，请安装 openssh-client")
+            messagebox.showerror(DLG_ERROR, "未找到 ssh 命令，请安装 openssh-client")
             return
         except Exception as e:
             self.ssh_proc = None
             self._cleanup_askpass()
-            messagebox.showerror("错误", "SSH 连接失败: %s" % e)
+            messagebox.showerror(DLG_ERROR, "SSH 连接失败: %s" % e)
             return
 
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -1297,7 +1327,7 @@ class SerialTool(tk.Tk):
         return os.path.basename(dev) if dev else "COM"
 
     def _on_browse(self):
-        d = filedialog.askdirectory(title="选择保存目录")
+        d = filedialog.askdirectory(title=DLG_PICK_DIR)
         if d:
             self.path_var.set(d)
 
@@ -1310,7 +1340,7 @@ class SerialTool(tk.Tk):
                 f.write(self.txt.get("1.0", "end-1c"))
             self.lbl_status.configure(text="已保存: " + path, foreground="green")
         except Exception as e:
-            messagebox.showerror("错误", "保存失败: %s" % e)
+            messagebox.showerror(DLG_ERROR, "保存失败: %s" % e)
 
     def _write_log(self, text):
         if self.log_file is not None:
@@ -1338,7 +1368,7 @@ class SerialTool(tk.Tk):
             self.log_file.flush()
             self.lbl_status.configure(text="日志记录中: " + path, foreground="blue")
         except Exception as e:
-            messagebox.showerror("错误", "创建日志文件失败: %s" % e)
+            messagebox.showerror(DLG_ERROR, "创建日志文件失败: %s" % e)
             self.log_file = None
             self.chk_log.set(False)
 

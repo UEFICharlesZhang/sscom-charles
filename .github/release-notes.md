@@ -35,7 +35,15 @@ chmod +x serial-tool-*-linux-x86_64
 | `SERIALTOOL_DEBUG=1` | 打印实际选用的界面/终端字体 |
 | `SERIALTOOL_NO_FONT_INSTALL=1` | 不做内置字体的持久化安装 |
 
-### 窗口标题
+### 窗口标题与弹窗
 
 标题固定为纯 ASCII 的 `Charles Serial Tool`。标题栏由窗口管理器绘制、不共享本进程的 fontconfig
 配置，WM 环境缺中文字体时中文标题会显示成方块，所以直接用英文，界面内部仍是中文。
+
+弹窗不再依赖系统字体：
+
+- 弹窗标题（WM 绘制）全部用 ASCII：`Notice` / `Error` / `Select Private Key File` / `Select Log Directory`
+- 弹窗正文与按钮：Tk 原生弹窗默认用 `TkCaptionFont` / `TkDefaultFont` 等系统字体，现统一改成
+  进程内选中的中文字体（打包版即内置的 Noto Sans Mono CJK SC）
+- Tk 自带文案（文件选择框的 Open / Cancel / File name 等）强制 `msgcat` 语言为 `en`
+

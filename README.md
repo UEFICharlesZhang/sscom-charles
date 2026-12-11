@@ -132,11 +132,19 @@ Linux 版用管道拉起 `ssh`，没有伪终端，所以 ssh 想问密码时没
 - 1.5 停止位在 termios 下不支持，按 2 位处理
 - 接收区键盘输入只在接收区获得焦点时发送到终端（Windows 版为全局拦截）
 
-### 窗口标题
+### 窗口标题与弹窗
 
 标题固定为纯 ASCII 的 `Charles Serial Tool`。标题栏由**窗口管理器**绘制，不共享本进程的
 fontconfig 配置，WM 环境缺中文字体时（典型场景：WSLg —— 它的 weston 跑在另一个发行版里且以
 root 身份，看不到用户级配置）中文标题会显示成方块，所以直接用英文，界面内部仍是中文。
 
-调试时可加 `SERIALTOOL_DEBUG=1`，会打印实际选用的字体。
+弹窗同理处理，不靠系统有没有中文字体：
+
+| 部分 | 处理 |
+|------|------|
+| 弹窗标题（WM 绘制） | 全部用 ASCII：`Notice` / `Error` / `Select Private Key File` / `Select Log Directory` |
+| 弹窗正文与按钮 | Tk 原生弹窗默认用 `TkCaptionFont` / `TkDefaultFont` 等系统字体，这里统一改成进程内选中的中文字体（打包版即内置的 Noto Sans Mono CJK SC） |
+| Tk 自带文案（文件选择框的 Open / Cancel / File name 等） | 强制 `msgcat` 语言为 `en`，不再随系统 locale 变中文 |
+
+调试时可加 `SERIALTOOL_DEBUG=1`，会打印实际选用的字体；一个中文字体都没命中时会在 stderr 给出警告。
 
