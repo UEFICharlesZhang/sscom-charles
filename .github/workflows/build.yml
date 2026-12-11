@@ -51,7 +51,12 @@ jobs:
           Copy-Item 'CharlesTool.exe' $asset
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --generate-notes --title $tag
+            $title = "Charles 串口调试小助手 $tag"
+            if (Test-Path '.github/release-notes.md') {
+              gh release create $tag --notes-file '.github/release-notes.md' --title $title
+            } else {
+              gh release create $tag --generate-notes --title $title
+            }
           }
           gh release upload $tag $asset --clobber
           "Released $asset"

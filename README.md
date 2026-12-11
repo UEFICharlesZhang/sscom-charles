@@ -18,6 +18,8 @@ Windows 串口 + SSH 二合一终端工具。
 
 环境要求：Windows 10/11（自带 .NET Framework 4.x），无需安装任何 SDK。
 
+也可直接下载 [Releases](https://github.com/UEFICharlesZhang/sscom-charles/releases) 中的 exe，无需自行编译。
+
 ```
 build.bat
 ```
