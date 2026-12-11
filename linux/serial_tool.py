@@ -50,7 +50,7 @@ except ImportError:
     raise SystemExit(1)
 
 
-APP_TITLE = "Charles 的串口调试小助手"
+APP_TITLE = "Charles Serial Tool"
 
 BAUD_RATES = [300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 56000,
               57600, 115200, 128000, 230400, 256000, 460800, 921600, 2000000]
@@ -360,12 +360,9 @@ class TermScreen(object):
 class SerialTool(tk.Tk):
     def __init__(self):
         super().__init__()
-        # 标题栏由窗口管理器绘制，它不共享本进程的 fontconfig 配置；
-        # 若 WM 所在环境没有中文字体（如 WSLg），可用 SERIALTOOL_ASCII_TITLE=1 换成纯 ASCII 标题
-        if os.environ.get("SERIALTOOL_ASCII_TITLE"):
-            self.title("Charles Serial Tool")
-        else:
-            self.title(APP_TITLE)
+        # 标题栏由窗口管理器绘制，不共享本进程的 fontconfig 配置；
+        # 窗口管理器缺中文字体时中文标题会显示成方块，所以标题固定用纯 ASCII
+        self.title(APP_TITLE)
 
         # ---- 运行状态 ----
         self.port_fd = None

@@ -33,5 +33,9 @@ chmod +x serial-tool-*-linux-x86_64
 | 变量 | 作用 |
 |------|------|
 | `SERIALTOOL_DEBUG=1` | 打印实际选用的界面/终端字体 |
-| `SERIALTOOL_ASCII_TITLE=1` | 窗口标题换成纯 ASCII（窗口管理器缺中文字体时用） |
 | `SERIALTOOL_NO_FONT_INSTALL=1` | 不做内置字体的持久化安装 |
+
+### 窗口标题
+
+标题固定为纯 ASCII 的 `Charles Serial Tool`。标题栏由窗口管理器绘制、不共享本进程的 fontconfig
+配置，WM 环境缺中文字体时中文标题会显示成方块，所以直接用英文，界面内部仍是中文。

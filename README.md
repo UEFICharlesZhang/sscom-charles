@@ -132,17 +132,11 @@ Linux 版用管道拉起 `ssh`，没有伪终端，所以 ssh 想问密码时没
 - 1.5 停止位在 termios 下不支持，按 2 位处理
 - 接收区键盘输入只在接收区获得焦点时发送到终端（Windows 版为全局拦截）
 
-### 已知限制
+### 窗口标题
 
-标题栏由**窗口管理器**绘制，它不共享本进程的 fontconfig 配置。如果 WM 所在环境没有中文字体
-（典型场景：WSLg —— 它的 weston 跑在另一个发行版里且以 root 身份，看不到用户级配置），
-标题栏的中文会显示成方块，界面内部不受影响。两种处理方式：
-
-```bash
-SERIALTOOL_ASCII_TITLE=1 ./serial-tool    # 标题换成纯 ASCII：Charles Serial Tool
-# 或在有 root 的机器上装一个系统级中文字体：
-sudo apt install fonts-noto-cjk
-```
+标题固定为纯 ASCII 的 `Charles Serial Tool`。标题栏由**窗口管理器**绘制，不共享本进程的
+fontconfig 配置，WM 环境缺中文字体时（典型场景：WSLg —— 它的 weston 跑在另一个发行版里且以
+root 身份，看不到用户级配置）中文标题会显示成方块，所以直接用英文，界面内部仍是中文。
 
 调试时可加 `SERIALTOOL_DEBUG=1`，会打印实际选用的字体。
 
