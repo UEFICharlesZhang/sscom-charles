@@ -46,7 +46,9 @@ namespace SerialAssist
         private Button btnSsh;
         // primary engine: system ssh.exe (native sk-/ProxyJump/config support)
         private System.Diagnostics.Process _sshProc;
-        private StreamWriter _sshIn;
+        // ssh.exe 的 stdin 直接拿字节流：Process.StandardInput 的 StreamWriter 默认用系统编码
+        // （中文 Windows 是 GBK/936），发出去的中文在 UTF-8 服务器上就是乱码
+        private Stream _sshIn;
         // fallback engine: SSH.NET (password auth only)
         private Renci.SshNet.SshClient _sshClient;
         private Renci.SshNet.ShellStream _sshShell;
@@ -513,7 +515,7 @@ namespace SerialAssist
                     try { BeginInvoke((Action)(() => DisconnectSsh("SSH 已断开"))); } catch { }
                 };
                 _sshProc.Start();
-                _sshIn = _sshProc.StandardInput;
+                _sshIn = _sshProc.StandardInput.BaseStream;
                 _decoder = Encoding.UTF8.GetDecoder();
                 _termScreen.Clear();
                 _termEsc = false; _termOsc = false; _oscStPending = false; _termSeq = null; _termDirty = true;
@@ -812,8 +814,28 @@ namespace SerialAssist
         private void SendText(string s)
         {
             if (_port.IsOpen) { try { _port.Write(s); } catch { } return; }
-            if (_sshIn != null) { try { _sshIn.Write(s); _sshIn.Flush(); } catch { } return; }
-            if (_sshShell != null) { try { _sshShell.Write(s); _sshShell.Flush(); } catch { } return; }
+            if (_sshIn != null)
+            {
+                try
+                {
+                    byte[] b = Encoding.UTF8.GetBytes(s);
+                    _sshIn.Write(b, 0, b.Length);
+                    _sshIn.Flush();
+                }
+                catch { }
+                return;
+            }
+            if (_sshShell != null)
+            {
+                try
+                {
+                    byte[] b = Encoding.UTF8.GetBytes(s);   // 显式 UTF-8，不依赖 ShellStream 的默认编码
+                    _sshShell.Write(b, 0, b.Length);
+                    _sshShell.Flush();
+                }
+                catch { }
+                return;
+            }
             if (_authWaiting)
             {
                 if (s == "\r")
@@ -834,7 +856,7 @@ namespace SerialAssist
         private void SendBytes(byte[] data, int len)
         {
             if (_port.IsOpen) { try { _port.Write(data, 0, len); } catch { } return; }
-            if (_sshIn != null) { try { _sshIn.BaseStream.Write(data, 0, len); _sshIn.BaseStream.Flush(); } catch { } return; }
+            if (_sshIn != null) { try { _sshIn.Write(data, 0, len); _sshIn.Flush(); } catch { } return; }
             if (_sshShell != null) { try { _sshShell.Write(data, 0, len); _sshShell.Flush(); } catch { } return; }
             if (_authWaiting && data.Length > 0 && data[0] == 8)
             {

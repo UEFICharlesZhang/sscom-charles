@@ -168,3 +168,7 @@ root 身份，看不到用户级配置）中文标题会显示成方块，所以
 
 已知限制：emoji 走系统回退字体，宽度不保证正好 2 格；接收区禁用了输入法，中文请用粘贴发送。
 
+SSH 一律按 **UTF-8** 收发：Windows 版写 `ssh.exe` 的 stdin 时显式编码成 UTF-8 字节（`Process.StandardInput`
+的 StreamWriter 默认用系统编码，中文 Windows 上是 GBK/936，发出去的中文在 UTF-8 服务器上会变乱码），
+SSH.NET 路径同样显式写 UTF-8 字节。串口仍是 GBK。
+
