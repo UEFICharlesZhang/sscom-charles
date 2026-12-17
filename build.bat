@@ -17,7 +17,7 @@ if not exist "%CSC%" (
     /r:Renci.SshNet.dll ^
     /resource:Renci.SshNet.dll,SerialAssist.Renci.SshNet.dll ^
     /resource:app.ico,SerialAssist.app.ico ^
-    MainForm.cs
+    MainForm.cs ProgCalc.cs
 
 if %errorlevel%==0 (
     echo BUILD OK: CharlesTool.exe

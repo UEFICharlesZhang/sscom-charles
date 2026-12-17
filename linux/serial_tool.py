@@ -484,6 +484,558 @@ class TermScreen(object):
             self.attr = (self.attr & ~self.BG) | ((v - 99 + 8) << 4)
 
 
+# -*- coding: utf-8 -*-
+"""程序员计算器内核（参考 Windows 计算器的程序员页）。
+
+数值按当前位宽存成无符号整数；DEC 显示按位宽做二补码有符号解释。
+与 Windows 版 ProgCalc.cs 行为保持一致（用 calc_script.txt 逐条比对）。
+"""
+
+OP_TEXT = {
+    "+": "+", "-": "-", "*": "×", "/": "÷", "%": "%",
+    "and": "AND", "or": "OR", "xor": "XOR", "nand": "NAND", "nor": "NOR",
+    "lsh": "<<", "rsh": ">>",
+}
+
+DIGITS = "0123456789ABCDEF"
+
+
+class ProgCalc(object):
+    WIDTHS = (64, 32, 16, 8)
+    RADIXES = (16, 10, 8, 2)
+    SHIFT_MODES = ("arith", "logical", "rotate", "rotate_carry")
+
+    def __init__(self):
+        self.width = 64
+        self.radix = 10
+        self.shift_mode = "arith"
+        self.carry = 0
+        self.clear_all()
+
+    # ---------------------------------------------------------- 基础
+    def mask(self):
+        return (1 << self.width) - 1
+
+    def clear_all(self):
+        self.value = 0
+        self.typing = False
+        self.pending = None
+        self.left = 0
+        self.expr = ""
+        self.error = None
+
+    def clear_entry(self):
+        self.error = None
+        self.value = 0
+        self.typing = True
+
+    def _fail(self, msg):
+        self.error = msg
+        self.pending = None
+        self.left = 0
+        self.typing = False
+        self.expr = ""
+
+    # ---------------------------------------------------------- 输入
+    def digit_value(self, ch):
+        ch = ch.upper()
+        if len(ch) != 1 or ch not in DIGITS:
+            return -1
+        d = DIGITS.index(ch)
+        return d if d < self.radix else -1
+
+    def input_digit(self, ch):
+        if self.error:
+            self.clear_all()
+        d = self.digit_value(ch)
+        if d < 0:
+            return False
+        if not self.typing:
+            self.value = 0
+            self.typing = True
+        nv = self.value * self.radix + d
+        if nv > self.mask():
+            return False            # 溢出：拒绝，和 Windows 计算器一样
+        self.value = nv
+        return True
+
+    def backspace(self):
+        if self.error:
+            self.clear_all()
+            return
+        if not self.typing:
+            return
+        self.value = (self.value // self.radix) & self.mask()
+
+    # ---------------------------------------------------------- 运算
+    def set_op(self, op):
+        if self.error:
+            self.clear_all()
+            return
+        if op not in OP_TEXT:
+            return
+        if self.pending is not None and self.typing:
+            r = self._apply(self.left, self.pending, self.value)
+            if r is None:
+                return
+            self.value = r
+            self.left = r
+        elif self.pending is None:
+            self.left = self.value
+        self.pending = op
+        self.typing = False
+        self.expr = "%s %s" % (self.format_in(self.left, self.radix), OP_TEXT[op])
+
+    def equals(self):
+        if self.error:
+            return
+        if self.pending is None:
+            return
+        right = self.value
+        expr = "%s %s %s =" % (self.format_in(self.left, self.radix),
+                               OP_TEXT[self.pending],
+                               self.format_in(right, self.radix))
+        r = self._apply(self.left, self.pending, right)
+        if r is None:
+            return
+        self.value = r
+        self.expr = expr
+        self.pending = None
+        self.left = 0
+        self.typing = False
+
+    def unary(self, op):
+        if self.error:
+            self.clear_all()
+            return
+        m = self.mask()
+        if op == "not":
+            self.value = (~self.value) & m
+        elif op == "neg":
+            self.value = (-self.value) & m
+        else:
+            return
+        self.typing = False
+
+    def flip_bit(self, i):
+        if self.error:
+            return
+        if 0 <= i < self.width:
+            self.value ^= (1 << i)
+
+    # ---------------------------------------------------------- 模式
+    def set_width(self, w):
+        if w not in self.WIDTHS:
+            return
+        self.width = w
+        m = self.mask()
+        self.value &= m
+        self.left &= m
+        self.carry = 0
+
+    def set_radix(self, r):
+        if r in self.RADIXES:
+            self.radix = r
+
+    def set_shift_mode(self, mode):
+        if mode in self.SHIFT_MODES:
+            self.shift_mode = mode
+
+    # ---------------------------------------------------------- 内部
+    def signed(self, v):
+        w = self.width
+        if v & (1 << (w - 1)):
+            return v - (1 << w)
+        return v
+
+    def _apply(self, a, op, b):
+        m = self.mask()
+        if op == "+":
+            return (a + b) & m
+        if op == "-":
+            return (a - b) & m
+        if op == "*":
+            return (a * b) & m
+        if op in ("/", "%"):
+            sa, sb = self.signed(a), self.signed(b)
+            if sb == 0:
+                self._fail("除数不能为零")
+                return None
+            q = abs(sa) // abs(sb)
+            if (sa < 0) != (sb < 0):
+                q = -q
+            r = abs(sa) % abs(sb)
+            if sa < 0:
+                r = -r
+            return (q if op == "/" else r) & m
+        if op == "and":
+            return a & b
+        if op == "or":
+            return a | b
+        if op == "xor":
+            return a ^ b
+        if op == "nand":
+            return (~(a & b)) & m
+        if op == "nor":
+            return (~(a | b)) & m
+        if op == "lsh":
+            return self._shift(a, b, True)
+        if op == "rsh":
+            return self._shift(a, b, False)
+        return None
+
+    def _shift(self, v, n, is_left):
+        w = self.width
+        m = self.mask()
+        mode = self.shift_mode
+        if n < 0:
+            n = 0
+        if mode == "rotate":
+            n %= w
+            return ((v << n) | (v >> (w - n))) & m
+        if mode == "rotate_carry":
+            carry = self.carry
+            x = v
+            for _ in range(n % (w + 1)):
+                if is_left:
+                    nc = (x >> (w - 1)) & 1
+                    x = ((x << 1) | carry) & m
+                else:
+                    nc = x & 1
+                    x = ((x >> 1) | (carry << (w - 1))) & m
+                carry = nc
+            self.carry = carry
+            return x
+        if is_left:
+            return (v << n) & m if n < w else 0
+        if mode == "logical":
+            return (v >> n) & m if n < w else 0
+        # 算术右移：符号位填充
+        s = self.signed(v)
+        if n >= w:
+            return m if s < 0 else 0
+        return (s >> n) & m
+
+    # ---------------------------------------------------------- 显示
+    def format_in(self, v, radix):
+        if radix == 16:
+            return "%X" % v
+        if radix == 10:
+            return "%d" % self.signed(v)
+        if radix == 8:
+            return "%o" % v
+        return "%s" % format(v, "b")
+
+    def display(self):
+        if self.error:
+            return self.error
+        return self.format_in(self.value, self.radix)
+
+    def radix_text(self, radix):
+        if self.error:
+            return self.error
+        return self.format_in(self.value, radix)
+
+CALC_ACCENT = "#0078D4"
+CALC_SEL_BG = "#E8F0FC"
+
+
+class CalcFrame(tk.Frame):
+    """程序员计算器面板（参考 Windows 计算器的程序员页布局）。
+
+    结构：算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 位宽 → 64 位位图 → 位运算 → 移位方式 → 键盘。
+    键盘区沿用原版的 5 列布局，括号（表达式栈）不支持，位置换成 AND / OR。
+    """
+
+    RADIX_NAMES = ("HEX", "DEC", "OCT", "BIN")
+    RADIX_VALS = (16, 10, 8, 2)
+    WIDTH_NAMES = ("QWORD", "DWORD", "WORD", "BYTE")
+    WIDTH_VALS = (64, 32, 16, 8)
+    SHIFT_NAMES = ("算术移位", "逻辑移位", "循环移位", "带进位循环移位")
+    SHIFT_VALS = ("arith", "logical", "rotate", "rotate_carry")
+    KEY_TEXT = {"lsh": "<<", "rsh": ">>", "clear": "C", "back": "←",
+                "and": "AND", "or": "OR", "/": "÷", "*": "×", "-": "−", "neg": "±"}
+    KEYS = (
+        ("A", "lsh", "rsh", "clear", "back"),
+        ("B", "and", "or", "%", "/"),
+        ("C", "7", "8", "9", "*"),
+        ("D", "4", "5", "6", "-"),
+        ("E", "1", "2", "3", "+"),
+        ("F", "neg", "0", "=", "="),
+    )
+
+    PAD = 6            # 面板左右内边距
+    VAL_W = 330        # 四进制数值区固定宽度：64 位二进制要能完整放下
+    ROW_H = 20
+
+    def __init__(self, master, mono_family, ui_family):
+        tk.Frame.__init__(self, master, bd=1, relief="solid")
+        self.c = ProgCalc()
+        self.font_expr = tkfont.Font(family=ui_family, size=9)
+        self.font_disp = tkfont.Font(family=mono_family, size=16, weight="bold")
+        self.font_val = tkfont.Font(family=mono_family, size=11)
+        self.font_bit = tkfont.Font(family=mono_family, size=8)
+        self.font_lbl = tkfont.Font(family=ui_family, size=9)
+        self.font_key = tkfont.Font(family=ui_family, size=11)
+        self._radix_row = []
+        self._radix_bar = []
+        self._radix_nm = []
+        self._radix_val = []
+        self._width_btn = []
+        self._bit_btn = {}
+        self._digit_btn = {}
+        self._btn_clear = None
+        self._cmb_shift = None
+        self._build()
+        self.refresh()
+        self.bind("<KeyPress>", self._on_key)
+
+    # ---------------------------------------------------------- 构建
+    def _build(self):
+        pad = self.PAD
+
+        self.lbl_expr = ttk.Label(self, anchor="e", foreground="gray", font=self.font_expr)
+        self.lbl_expr.pack(fill="x", padx=pad, pady=(pad, 0))
+        self.lbl_disp = ttk.Label(self, anchor="e", font=self.font_disp)
+        self.lbl_disp.pack(fill="x", padx=pad, pady=(0, 4))
+
+        # 四进制显示：点哪行就按哪行输入
+        # 数值区套一个固定宽度的盒子并关掉几何传播：64 位二进制的文本再长也不会把面板撑宽
+        f = tk.Frame(self)
+        f.pack(fill="x", padx=pad)
+        for i in range(4):
+            row = tk.Frame(f)
+            row.pack(fill="x", pady=1)
+            bar = tk.Frame(row, width=3, height=self.ROW_H - 2, bg=CALC_ACCENT)
+            bar.pack(side="left", padx=(0, 4))
+            nm = tk.Label(row, text=self.RADIX_NAMES[i], width=5, anchor="w", font=self.font_lbl)
+            nm.pack(side="left")
+            box = tk.Frame(row, width=self.VAL_W, height=self.ROW_H)
+            box.pack(side="left", fill="x", expand=True)
+            box.pack_propagate(False)
+            val = tk.Label(box, text="0", anchor="w", font=self.font_val)
+            val.pack(fill="both", expand=True)
+            for w in (row, bar, nm, box, val):
+                w.bind("<Button-1>", lambda e, idx=i: self._pick_radix(idx))
+            self._radix_row.append(row)
+            self._radix_bar.append(bar)
+            self._radix_nm.append(nm)
+            self._radix_val.append(val)
+
+        # 位宽
+        f = tk.Frame(self)
+        f.pack(fill="x", padx=pad, pady=(6, 0))
+        for i in range(4):
+            b = tk.Button(f, text=self.WIDTH_NAMES[i], font=self.font_lbl, relief="flat",
+                          bd=1, takefocus=0, command=lambda idx=i: self._pick_width(idx))
+            b.pack(side="left", fill="x", expand=True, padx=1)
+            self._width_btn.append(b)
+
+        # 64 位位图：4 行 × 16 位，按半字节分组，和原版一样
+        f = tk.Frame(self)
+        f.pack(fill="x", padx=pad, pady=(6, 0))
+        for g in range(4):
+            f.columnconfigure(g * 5 + 4, minsize=6)
+        for r in range(4):
+            for p in range(16):
+                bit = 63 - (r * 16 + p)
+                g = p // 4
+                b = tk.Button(f, text="0", width=2, font=self.font_bit, relief="flat", bd=1,
+                              padx=0, pady=0, takefocus=0,
+                              command=lambda i=bit: self._flip(i))
+                b.grid(row=r * 2, column=g * 5 + (p % 4), padx=0, pady=0)
+                self._bit_btn[bit] = b
+            for g in range(4):
+                low = 60 - r * 16 - g * 4
+                tk.Label(f, text=str(low), font=self.font_bit, fg="gray",
+                         padx=0, pady=0).grid(
+                    row=r * 2 + 1, column=g * 5, columnspan=4, sticky="we")
+
+        # 位运算：AND / OR 在键盘里，其余四个放这里（原版在弹出面板里）
+        f = tk.Frame(self)
+        f.pack(fill="x", padx=pad, pady=(6, 0))
+        for op, txt in (("xor", "XOR"), ("not", "NOT"), ("nand", "NAND"), ("nor", "NOR")):
+            b = tk.Button(f, text=txt, font=self.font_lbl, relief="flat", bd=1, takefocus=0,
+                          command=lambda o=op: self._press_bitwise(o))
+            b.pack(side="left", fill="x", expand=True, padx=1)
+
+        # 移位方式（原版在"移位"弹出面板里）
+        f = tk.Frame(self)
+        f.pack(fill="x", padx=pad, pady=(6, 0))
+        tk.Label(f, text="移位", font=self.font_lbl).pack(side="left")
+        self._cmb_shift = ttk.Combobox(f, values=list(self.SHIFT_NAMES), state="readonly",
+                                       font=self.font_lbl, takefocus=0)
+        self._cmb_shift.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self._cmb_shift.bind("<<ComboboxSelected>>", self._on_shift)
+
+        # 键盘：5 列 × 6 行，"=" 跨两列
+        f = tk.Frame(self)
+        f.pack(fill="x", padx=pad, pady=(6, pad))
+        for c in range(5):
+            f.columnconfigure(c, weight=1)
+        for r, row in enumerate(self.KEYS):
+            for c, kid in enumerate(row):
+                if kid == "=" and c == 4:
+                    continue          # 跨两列，只建一个
+                span = 2 if kid == "=" else 1
+                b = tk.Button(f, text=self.KEY_TEXT.get(kid, kid), font=self.font_key,
+                              relief="flat", bd=1, takefocus=0,
+                              command=lambda k=kid: self.press(k))
+                b.grid(row=r, column=c, columnspan=span, sticky="we", padx=1, pady=1)
+                if kid == "clear":
+                    self._btn_clear = b
+                if len(kid) == 1 and kid in DIGITS:
+                    self._digit_btn[DIGITS.index(kid)] = b
+
+        # 数值区字号自适应：保证 64 位二进制能完整显示（放不下就逐级缩小）
+        avail = self.VAL_W - 4
+        for size in (11, 10, 9, 8, 7, 6):
+            self.font_val.configure(size=size)
+            if self.font_val.measure("0" * 64) <= avail:
+                break
+
+    # ---------------------------------------------------------- 操作
+    def _pick_radix(self, i):
+        self.c.set_radix(self.RADIX_VALS[i])
+        self.refresh()
+        self.focus_set()
+
+    def _pick_width(self, i):
+        self.c.set_width(self.WIDTH_VALS[i])
+        self.refresh()
+        self.focus_set()
+
+    def _flip(self, i):
+        self.c.flip_bit(i)
+        self.refresh()
+        self.focus_set()
+
+    def _press_bitwise(self, op):
+        if op == "not":
+            self.c.unary("not")
+        else:
+            self.c.set_op(op)
+        self.refresh()
+        self.focus_set()
+
+    def _on_shift(self, event=None):
+        i = self._cmb_shift.current()
+        if i >= 0:
+            self.c.set_shift_mode(self.SHIFT_VALS[i])
+            self.refresh()
+        self.focus_set()
+
+    def press(self, kid):
+        c = self.c
+        if kid == "clear":
+            if c.value == 0:
+                c.clear_all()
+            else:
+                c.clear_entry()
+        elif kid == "back":
+            c.backspace()
+        elif kid == "neg":
+            c.unary("neg")
+        elif kid == "=":
+            c.equals()
+        elif kid in ("lsh", "rsh", "and", "or", "%", "/", "*", "-", "+"):
+            c.set_op(kid)
+        elif len(kid) == 1:
+            c.input_digit(kid)
+        self.refresh()
+        self.focus_set()
+
+    # ---------------------------------------------------------- 键盘
+    def char(self, ch):
+        u = ch.upper()
+        if "0" <= u <= "9" or "A" <= u <= "F":
+            self.c.input_digit(u)
+            self.refresh()
+            return True
+        op = {"+": "+", "-": "-", "*": "*", "/": "/", "%": "%",
+              "&": "and", "|": "or", "^": "xor", "<": "lsh", ">": "rsh"}.get(ch)
+        if op:
+            self.c.set_op(op)
+            self.refresh()
+            return True
+        if ch == "~":
+            self.c.unary("not")
+            self.refresh()
+            return True
+        if ch == "=":
+            self.c.equals()
+            self.refresh()
+            return True
+        return False
+
+    def key(self, keysym):
+        if keysym == "BackSpace":
+            self.c.backspace()
+        elif keysym in ("Return", "KP_Enter"):
+            self.c.equals()
+        elif keysym == "Delete":
+            self.c.clear_entry()
+        elif keysym == "Escape":
+            self.c.clear_all()
+        else:
+            return False
+        self.refresh()
+        return True
+
+    # 符号键的 keysym → 字符（event.char 为空时兜底，小键盘和自动测试都会走到）
+    KS_CHAR = {"plus": "+", "minus": "-", "asterisk": "*", "slash": "/",
+               "percent": "%", "ampersand": "&", "bar": "|", "asciicircum": "^",
+               "asciitilde": "~", "less": "<", "greater": ">", "equal": "="}
+
+    def _on_key(self, event):
+        if self.key(event.keysym):
+            return "break"
+        ch = event.char
+        if not ch:
+            ch = self.KS_CHAR.get(event.keysym, "")
+            if not ch and len(event.keysym) == 1:
+                ch = event.keysym
+        if ch and len(ch) == 1 and ord(ch) >= 32:
+            self.char(ch)
+            return "break"
+        return None
+
+    # ---------------------------------------------------------- 刷新
+    def refresh(self):
+        c = self.c
+        base = self.cget("bg")
+        self.lbl_expr.configure(text=c.expr)
+        self.lbl_disp.configure(text=c.display())
+
+        for i in range(4):
+            sel = (c.radix == self.RADIX_VALS[i])
+            bg = CALC_SEL_BG if sel else base
+            self._radix_row[i].configure(bg=bg)
+            self._radix_bar[i].configure(bg=CALC_ACCENT if sel else bg)
+            self._radix_nm[i].configure(bg=bg)
+            self._radix_val[i].configure(text=c.radix_text(self.RADIX_VALS[i]), bg=bg)
+
+        for i in range(4):
+            sel = (c.width == self.WIDTH_VALS[i])
+            self._width_btn[i].configure(bg=CALC_ACCENT if sel else base,
+                                         fg="white" if sel else "black")
+
+        for bit, b in self._bit_btn.items():
+            on = (c.value >> bit) & 1
+            b.configure(text="1" if on else "0",
+                        fg=CALC_ACCENT if on else "black",
+                        state="normal" if bit < c.width else "disabled")
+
+        for d, b in self._digit_btn.items():
+            b.configure(state="normal" if d < c.radix else "disabled")
+
+        self._btn_clear.configure(text="C" if c.value == 0 else "CE")
+
+        for i, mode in enumerate(self.SHIFT_VALS):
+            if mode == c.shift_mode and self._cmb_shift.current() != i:
+                self._cmb_shift.current(i)
+
+
 class SerialTool(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -513,6 +1065,10 @@ class SerialTool(tk.Tk):
         self._dirty = False
         self._last_render = 0.0
         self._tags = set()
+
+        # ---- 程序员计算器 ----
+        self.calc = None
+        self.calc_visible = False
 
         # ---- SSH ----
         self._ssh_hosts = []
@@ -704,6 +1260,12 @@ class SerialTool(tk.Tk):
         self.btn_ssh = ttk.Button(gb2, text="连接 SSH", command=self._on_ssh_click)
         self.btn_ssh.grid(row=5, column=0, columnspan=3, sticky="we", pady=(6, 2))
 
+        # 工具
+        gb_tool = ttk.LabelFrame(left, text="工具", padding=6)
+        gb_tool.pack(fill="x", padx=6, pady=(6, 0))
+        self.btn_calc = ttk.Button(gb_tool, text="程序员计算器", command=self._toggle_calc)
+        self.btn_calc.pack(fill="x", pady=2)
+
         # 弹性空白：把下面两组推到底部（与 Windows 版布局一致）
         tk.Frame(left).pack(fill="both", expand=True)
 
@@ -739,6 +1301,9 @@ class SerialTool(tk.Tk):
         self.ent_path.grid(row=1, column=1, sticky="we", padx=(6, 4), pady=2)
         ttk.Button(gb4, text="...", width=3, command=self._on_browse).grid(row=1, column=2, pady=2)
 
+        # ---------- 程序员计算器：嵌在控制区和接收区之间，默认隐藏 ----------
+        self.calc = CalcFrame(main, self.mono_family, self.ui_family)
+
         # ---------- 右侧接收区 ----------
         right = ttk.LabelFrame(main, text="接收区", padding=6)
         right.pack(side="left", fill="both", expand=True)
@@ -751,6 +1316,8 @@ class SerialTool(tk.Tk):
         self.txt.configure(yscrollcommand=vsb.set)
         self.txt.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
+
+        self.right_frame = right
 
         self.txt.bind("<KeyPress>", self._on_key)
         self.txt.bind("<Button-3>", self._on_ctx_menu)
@@ -782,6 +1349,28 @@ class SerialTool(tk.Tk):
 
         self.minsize(600, self.winfo_reqheight())
         self.geometry("%dx%d" % (self.winfo_reqwidth(), self.winfo_reqheight()))
+
+    # 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
+    def _toggle_calc(self):
+        if self.calc_visible:
+            self.calc.pack_forget()
+            self.btn_calc.configure(text="程序员计算器")
+            self.calc_visible = False
+            focus = self.txt
+        else:
+            self.calc.pack(side="left", fill="y", padx=(0, 8), before=self.right_frame)
+            self.btn_calc.configure(text="隐藏计算器")
+            self.calc_visible = True
+            focus = self.calc
+        self.update_idletasks()
+        w = self.winfo_reqwidth()
+        h = self.winfo_reqheight()
+        sw = self.winfo_screenwidth()
+        if w > sw:                       # 屏幕放不下：贴左边，接收区会被挤一点
+            self.geometry("%dx%d+%d+%d" % (sw, h, 0, max(0, self.winfo_y())))
+        else:
+            self.geometry("%dx%d" % (w, h))
+        focus.focus_set()
 
     def _on_ts_toggle(self):
         self.cmb_ts.configure(state="readonly" if self.chk_ts.get() else "disabled")

@@ -70,6 +70,12 @@ namespace SerialAssist
         private TextBox txtPath;
         private Button btnBrowse;
 
+        // 程序员计算器：嵌在控制区和接收区之间，默认隐藏
+        private GroupBox _grpRx;
+        private CalcPanel _calc;
+        private Button btnCalc;
+        private const int CalcPanelW = 460;
+
         private Stopwatch _stopwatch = new Stopwatch();
         private StreamWriter _logWriter;
         private Decoder _decoder;
@@ -229,6 +235,15 @@ namespace SerialAssist
             gbSsh.Controls.AddRange(new Control[] { lblSshHost, cmbSshHost, lblSshUser, txtSshUser, lblSshPort, txtSshPort, lblSshKey, txtSshKey, btnSshKey, lblSshPass, txtSshPass, btnSsh });
             gy = gbSsh.Bottom + 6;
 
+            // ===== group: tools =====
+            GroupBox gbTool = new GroupBox { Text = "工具", Location = new Point(gx, gy), Width = gw };
+            y = 20;
+            btnCalc = new Button { Text = "程序员计算器", Location = new Point(lx, y), Width = 214, Height = 28 };
+            btnCalc.Click += OnToggleCalc;
+            gbTool.Height = y + 38;
+            gbTool.Controls.Add(btnCalc);
+            gy = gbTool.Bottom + 6;
+
             // ===== group 2: display options =====
             GroupBox gbView = new GroupBox { Text = "显示选项", Location = new Point(gx, gy), Width = gw };
             y = 20;
@@ -273,18 +288,18 @@ namespace SerialAssist
             gbData.Controls.AddRange(new Control[] { btnClearRx, btnSaveRx, chkLog, txtPath, btnBrowse });
 
             // align view + data groups to the bottom of the panel
-            int dataY = Math.Max(gbSsh.Bottom + 12, pnlLeft.Height - gbData.Height - 10);
+            int dataY = Math.Max(gbTool.Bottom + 12, pnlLeft.Height - gbData.Height - 10);
             gbData.Location = new Point(gx, dataY);
-            int viewY = Math.Max(gbSsh.Bottom + 12, dataY - gbView.Height - 10);
+            int viewY = Math.Max(gbTool.Bottom + 12, dataY - gbView.Height - 10);
             gbView.Location = new Point(gx, viewY);
 
-            pnlLeft.Controls.AddRange(new Control[] { gbPort, gbSsh, gbView, gbData });
+            pnlLeft.Controls.AddRange(new Control[] { gbPort, gbSsh, gbTool, gbView, gbData });
 
             // minimum window size: initial layout shows the left panel in full
             MinimumSize = new Size(600, ClientSize.Height + 40); // + title bar & borders
 
             // ---- right receive panel ----
-            GroupBox grpRx = new GroupBox
+            _grpRx = new GroupBox
             {
                 Text = "接收区",
                 Location = new Point(266, 8),
@@ -304,7 +319,7 @@ namespace SerialAssist
                 BorderStyle = BorderStyle.Fixed3D
             };
             txtReceive.ContextMenuStrip = BuildRxContextMenu();
-            grpRx.Controls.Add(txtReceive);
+            _grpRx.Controls.Add(txtReceive);
 
             // ---- status bar ----
             StatusStrip strip = new StatusStrip();
@@ -313,7 +328,42 @@ namespace SerialAssist
             lblTxCount = new ToolStripStatusLabel("发送: 0");
             strip.Items.AddRange(new ToolStripItem[] { lblStatus, lblRxCount, lblTxCount });
 
-            Controls.AddRange(new Control[] { pnlLeft, grpRx, strip });
+            // ---- 程序员计算器：嵌在控制区和接收区之间，默认隐藏 ----
+            _calc = new CalcPanel
+            {
+                Location = new Point(266, 8),
+                Size = new Size(CalcPanelW, grpRxH),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                BorderStyle = BorderStyle.FixedSingle,
+                Visible = false
+            };
+            // 面板高度按内容算，不占满整列
+            int calcH = 0;
+            foreach (Control ctl in _calc.Controls) calcH = Math.Max(calcH, ctl.Bottom);
+            _calc.Size = new Size(CalcPanelW, Math.Min(grpRxH, calcH + 10));
+
+            Controls.AddRange(new Control[] { pnlLeft, _calc, _grpRx, strip });
+        }
+
+        // 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
+        private void OnToggleCalc(object sender, EventArgs e)
+        {
+            bool show = !_calc.Visible;
+            int delta = CalcPanelW + 8;
+            // 先改窗口大小再挪位置：grpRx 是 Left|Right 锚定的，顺序反了宽度会被拉伸
+            ClientSize = new Size(ClientSize.Width + (show ? delta : -delta), ClientSize.Height);
+            _grpRx.Left += show ? delta : -delta;
+            _calc.Visible = show;
+            btnCalc.Text = show ? "隐藏计算器" : "程序员计算器";
+
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            if (Right > wa.Right) Left = Math.Max(wa.Left, Left - (Right - wa.Right));
+            if (show) _calc.Focus();
+        }
+
+        private bool CalcHasFocus()
+        {
+            return _calc != null && _calc.Visible && _calc.ContainsFocus;
         }
 
         private void LoadPorts()
@@ -1087,6 +1137,13 @@ namespace SerialAssist
 
         private void OnTerminalKeyPress(object sender, KeyPressEventArgs e)
         {
+            // 计算器有焦点时按键归计算器，不能漏到终端里
+            if (CalcHasFocus())
+            {
+                _calc.HandleChar(e.KeyChar);
+                e.Handled = true;
+                return;
+            }
             if (!TerminalKeyActive()) return;
             e.Handled = true;
             char c = e.KeyChar;
@@ -1107,6 +1164,9 @@ namespace SerialAssist
         // 否则在终端里按 Tab 补全，焦点会跑到左侧功能区。
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            // 计算器有焦点时 Tab 正常切换焦点，不发给终端
+            if (CalcHasFocus()) return base.ProcessCmdKey(ref msg, keyData);
+
             if (TerminalKeyActive())
             {
                 if (keyData == Keys.Tab)
@@ -1129,6 +1189,15 @@ namespace SerialAssist
 
         private void OnTerminalKeyDown(object sender, KeyEventArgs e)
         {
+            if (CalcHasFocus())
+            {
+                if (_calc.HandleKey(e.KeyCode))
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+                return;
+            }
             if (!TerminalKeyActive()) return;
 
             if (e.KeyCode == Keys.Back)
