@@ -775,6 +775,19 @@ class ProgCalc(object):
             return self.error
         return self.format_in(self.value, radix)
 
+    def radix_lines(self, radix):
+        """界面用：把某个进制下的文本拆成两行显示。
+
+        64 位二进制有 64 个字符，挤在一行字号太小，所以按高 32 位 / 低 32 位均分成两行
+        （补足到 64 位再均分，保证两行一样长）。其它情况只有第一行有内容。
+        注意：radix_text / 复制仍然是不带前导零的原文，这里只影响界面排版。
+        """
+        t = self.radix_text(radix)
+        if radix != 2 or self.width != 64 or self.error:
+            return (t, "")
+        b = t.rjust(64, "0")
+        return (b[:32], b[32:])
+
 CALC_ACCENT = "#0078D4"
 CALC_SEL_BG = "#E8F0FC"
 CALC_DIVIDER = "#B4B4B4"
@@ -794,8 +807,9 @@ class CalcFrame(tk.Frame):
 
     RADIX_NAMES = ("HEX", "DEC", "OCT", "BIN")
     RADIX_VALS = (16, 10, 8, 2)
-    # 每行最长可能的字符数：HEX 16 位、DEC 有符号 20 位、OCT 22 位、BIN 64 位
-    RADIX_MAX_CHARS = (16, 20, 22, 64)
+    # 每行最长可能的字符数：HEX 16 位、DEC 有符号 20 位、OCT 22 位、
+    # BIN 在 64 位下拆成两行，每行 32 位
+    RADIX_MAX_CHARS = (16, 20, 22, 32)
     WIDTH_NAMES = ("QWORD", "DWORD", "WORD", "BYTE")
     WIDTH_VALS = (64, 32, 16, 8)
     SHIFT_NAMES = ("算术移位", "逻辑移位", "循环移位", "带进位循环移位")
@@ -833,6 +847,7 @@ class CalcFrame(tk.Frame):
         self._radix_bar = []
         self._radix_nm = []
         self._radix_val = []
+        self._radix_val2 = None        # BIN 行的第二行（低 32 位）
         self._width_btn = []
         self._bit_btn = {}
         self._digit_btn = {}
@@ -881,23 +896,32 @@ class CalcFrame(tk.Frame):
 
         # 四进制显示：点哪行就按哪行输入
         # 数值区套一个固定宽度的盒子并关掉几何传播：再长的文本也不会把面板撑宽
+        # BIN 在 64 位下有两行（高 32 位 / 低 32 位），每行 32 个字符，字号能放大一倍
         f = tk.Frame(self)
         f.pack(fill="x", padx=pad)
         for i in range(4):
+            two = (i == 3)
+            row_h = self.ROW_H * 2 if two else self.ROW_H
             row = tk.Frame(f)
             row.pack(fill="x", pady=1)
-            bar = tk.Frame(row, width=3, height=self.ROW_H - 2, bg=CALC_ACCENT)
+            bar = tk.Frame(row, width=3, height=row_h - 2, bg=CALC_ACCENT)
             bar.pack(side="left", padx=(0, 4))
             nm = tk.Label(row, text=self.RADIX_NAMES[i], width=4, anchor="w",
                           font=self.font_lbl)
-            nm.pack(side="left")
-            box = tk.Frame(row, width=self.VAL_W, height=self.ROW_H)
+            nm.pack(side="left", anchor="n")
+            box = tk.Frame(row, width=self.VAL_W, height=row_h)
             box.pack(side="left", fill="x", expand=True)
             box.pack_propagate(False)
-            val = tk.Label(box, text="0", anchor="w",
-                           font=self._fit_val_font(self.RADIX_MAX_CHARS[i]))
+            val_font = self._fit_val_font(self.RADIX_MAX_CHARS[i])
+            val = tk.Label(box, text="0", anchor="w", font=val_font)
             val.pack(fill="both", expand=True)
-            for w in (row, bar, nm, box, val):
+            widgets = [row, bar, nm, box, val]
+            if two:
+                val2 = tk.Label(box, text="", anchor="w", font=val_font)
+                val2.pack(fill="both", expand=True)
+                self._radix_val2 = val2
+                widgets.append(val2)
+            for w in widgets:
                 w.bind("<Button-1>", lambda e, idx=i: self._pick_radix(idx))
                 w.bind("<Button-3>", lambda e, r=self.RADIX_VALS[i]: self._popup_cp(e, r))
             self._radix_row.append(row)
@@ -1179,7 +1203,10 @@ class CalcFrame(tk.Frame):
             self._radix_row[i].configure(bg=bg)
             self._radix_bar[i].configure(bg=CALC_ACCENT if sel else bg)
             self._radix_nm[i].configure(bg=bg)
-            self._radix_val[i].configure(text=c.radix_text(self.RADIX_VALS[i]), bg=bg)
+            lines = c.radix_lines(self.RADIX_VALS[i])
+            self._radix_val[i].configure(text=lines[0], bg=bg)
+            if i == 3 and self._radix_val2 is not None:
+                self._radix_val2.configure(text=lines[1], bg=bg)
 
         for i in range(4):
             sel = (c.width == self.WIDTH_VALS[i])

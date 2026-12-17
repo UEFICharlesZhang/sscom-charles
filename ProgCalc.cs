@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Text;
@@ -372,6 +373,19 @@ namespace SerialAssist
             if (Error != null) return Error;
             return FormatIn(Value, radix);
         }
+
+        // 界面用：把某个进制下的文本拆成两行显示。
+        // 64 位二进制有 64 个字符，挤在一行字号太小，所以按高 32 位 / 低 32 位均分成两行
+        // （补足到 64 位再均分，保证两行一样长）。其它情况只有第一行有内容。
+        // 注意：RadixText / 复制仍然是不带前导零的原文，这里只影响界面排版。
+        public string[] RadixLines(int radix)
+        {
+            string t = RadixText(radix);
+            if (radix != 2 || Width != 64 || Error != null)
+                return new string[] { t, "" };
+            string bin = t.PadLeft(64, '0');
+            return new string[] { bin.Substring(0, 32), bin.Substring(32) };
+        }
     }
 
     // 程序员计算器面板（参考 Windows 计算器的程序员页布局）。
@@ -393,8 +407,9 @@ namespace SerialAssist
 
         private static readonly string[] RadixNames = { "HEX", "DEC", "OCT", "BIN" };
         private static readonly int[] RadixVals = { 16, 10, 8, 2 };
-        // 每行最长可能的字符数：HEX 16 位、DEC 有符号 20 位、OCT 22 位、BIN 64 位
-        private static readonly int[] RadixMaxChars = { 16, 20, 22, 64 };
+        // 每行最长可能的字符数：HEX 16 位、DEC 有符号 20 位、OCT 22 位、
+        // BIN 在 64 位下拆成两行，每行 32 位
+        private static readonly int[] RadixMaxChars = { 16, 20, 22, 32 };
         private static readonly string[] WidthNames = { "QWORD", "DWORD", "WORD", "BYTE" };
         private static readonly int[] WidthVals = { 64, 32, 16, 8 };
         private static readonly string[] ShiftNames = { "算术移位", "逻辑移位", "循环移位", "带进位循环移位" };
@@ -419,6 +434,7 @@ namespace SerialAssist
         private readonly Panel[] _radixRow = new Panel[4];
         private readonly Panel[] _radixBar = new Panel[4];
         private readonly Label[] _radixVal = new Label[4];
+        private Label _radixVal2;                    // BIN 行的第二行（低 32 位）
         private readonly Button[] _widthBtn = new Button[4];
         private readonly Button[] _bitBtn = new Button[64];
         private readonly Button[] _digitBtn = new Button[16];
@@ -486,16 +502,19 @@ namespace SerialAssist
             y += 44;
 
             // 四进制显示（HEX / DEC / OCT / BIN），点哪行就按哪行输入
-            // 每行字号按自身最长内容自适应：HEX/DEC/OCT 保持大字号，只有 BIN 需要缩到能放下 64 位
+            // 每行字号按自身最长内容自适应：HEX/DEC/OCT 保持大字号；
+            // BIN 在 64 位下有两行（高 32 位 / 低 32 位），每行 32 个字符，字号能放大一倍
             for (int i = 0; i < 4; i++)
             {
                 int idx = i;
+                bool two = (i == 3);
+                int rowH = two ? 48 : 24;
                 Font valFont = FitValueFont(InnerW - ValX - 4, RadixMaxChars[i]);
-                Panel row = new Panel { Location = new Point(InnerX, y), Size = new Size(InnerW, 24), BackColor = _bg };
+                Panel row = new Panel { Location = new Point(InnerX, y), Size = new Size(InnerW, rowH), BackColor = _bg };
                 Panel bar = new Panel
                 {
                     Location = new Point(0, 3),
-                    Size = new Size(3, 18),
+                    Size = new Size(3, rowH - 6),
                     BackColor = Color.FromArgb(0, 120, 212),
                     Visible = false
                 };
@@ -514,8 +533,23 @@ namespace SerialAssist
                     Font = valFont
                 };
                 row.Controls.AddRange(new Control[] { bar, nm, val });
+                Label val2 = null;
+                if (two)
+                {
+                    val2 = new Label
+                    {
+                        Location = new Point(ValX, 24),
+                        Size = new Size(InnerW - ValX, 20),
+                        TextAlign = ContentAlignment.MiddleLeft,
+                        Font = valFont
+                    };
+                    row.Controls.Add(val2);
+                    _radixVal2 = val2;
+                }
                 // 右键：复制 / 粘贴这一行的进制
-                foreach (Control ctl in new Control[] { row, bar, nm, val })
+                List<Control> ctlList = new List<Control>(new Control[] { row, bar, nm, val });
+                if (val2 != null) ctlList.Add(val2);
+                foreach (Control ctl in ctlList)
                 {
                     ctl.ContextMenuStrip = _menuCp;
                     ctl.Tag = RadixVals[i];
@@ -530,11 +564,12 @@ namespace SerialAssist
                 nm.Click += pick;
                 val.Click += pick;
                 bar.Click += pick;
+                if (val2 != null) val2.Click += pick;
                 _radixRow[i] = row;
                 _radixBar[i] = bar;
                 _radixVal[i] = val;
                 host.Controls.Add(row);
-                y += 24;
+                y += rowH;
             }
             y += 10;
 
@@ -805,7 +840,7 @@ namespace SerialAssist
             using (Bitmap bmp = new Bitmap(1, 1))
             using (Graphics g = Graphics.FromImage(bmp))
             {
-                foreach (float pt in new float[] { 10F, 9F, 8F, 7.5F, 7F, 6.5F, 6F })
+                foreach (float pt in new float[] { 11F, 10F, 9F, 8F, 7.5F, 7F, 6.5F, 6F })
                 {
                     Font f = new Font("Consolas", pt);
                     SizeF s = g.MeasureString(new string('0', maxChars), f, PointF.Empty,
@@ -912,7 +947,9 @@ namespace SerialAssist
                 bool sel = _c.Radix == RadixVals[i];
                 _radixRow[i].BackColor = sel ? Color.FromArgb(232, 240, 252) : _bg;
                 _radixBar[i].Visible = sel;
-                _radixVal[i].Text = _c.RadixText(RadixVals[i]);
+                string[] lines = _c.RadixLines(RadixVals[i]);
+                _radixVal[i].Text = lines[0];
+                if (i == 3 && _radixVal2 != null) _radixVal2.Text = lines[1];
             }
 
             for (int i = 0; i < 4; i++)
