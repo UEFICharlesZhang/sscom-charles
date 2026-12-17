@@ -478,9 +478,10 @@ namespace SerialAssist
             Controls.Add(top);
             Controls.Add(bitHost);
 
-            // 自然高度：键盘按钮取最大高度时整个面板刚好放满。
-            // 外面按这个高度给外框限高，窗口再高面板也不会跟着拉长、元素不会散开
-            _natural = top.Height + (RowH + BlockGap + RowH + BlockGap + 6 * KeyMaxH + 5 * KeyGap)
+            // 自然高度：上下各留 BlockGap、键盘按钮取最大高度时整个面板刚好放满。
+            // 外框比这个高度矮时键盘按钮会缩到最小 26 px，再矮就会裁掉内容
+            _natural = top.Height + 2 * BlockGap
+                       + (RowH + BlockGap + RowH + BlockGap + 6 * KeyMaxH + 5 * KeyGap)
                        + bitHost.Height;
 
             UpdateUi();
@@ -752,16 +753,17 @@ namespace SerialAssist
         }
 
         // 操作区三栏（位宽 / 位运算 / 键盘）作为一个整体，在分隔线和位图之间的剩余空间里垂直居中；
-        // 三栏之间的间距都是 BlockGap，键盘按钮高度随剩余空间伸缩（限制在合理范围内）
+        // 三栏之间的间距都是 BlockGap，上下也至少留 BlockGap：两条分隔线都不会贴着按钮。
+        // 键盘按钮高度随剩余空间伸缩（限制在合理范围内），所以窗口怎么变，元素都不会散开
         private void LayoutGroup()
         {
             int avail = _keyHost.ClientSize.Height;
-            int kh = (avail - 2 * BlockGap - 2 * RowH - 5 * KeyGap) / 6;
+            int kh = (avail - 4 * BlockGap - 2 * RowH - 5 * KeyGap) / 6;
             if (kh < KeyMinH) kh = KeyMinH;
             if (kh > KeyMaxH) kh = KeyMaxH;
             int keysH = 6 * kh + 5 * KeyGap;
             int groupH = RowH + BlockGap + RowH + BlockGap + keysH;
-            int y0 = Math.Max(0, (avail - groupH) / 2);
+            int y0 = Math.Max(BlockGap, (avail - groupH) / 2);
 
             // 位宽按钮行：最后一个按钮吃掉除不尽的余数，整行右边缘正好落在 InnerX + InnerW
             int rowBtnW = (InnerW - 3 * 2) / 4;

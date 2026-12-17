@@ -76,7 +76,6 @@ namespace SerialAssist
         private CalcPanel _calc;
         private Button btnCalc;
         private const int CalcPanelW = 334;   // 分组框宽：GroupBox 左右各内缩 3 px，内部面板正好 328 = InnerW(312) + 2 * InnerX(8)
-        private int _calcInset = -1;         // 分组框标题 + 边框占的高度（第一次布局时量出来）
 
         private Stopwatch _stopwatch = new Stopwatch();
         private StreamWriter _logWriter;
@@ -332,32 +331,20 @@ namespace SerialAssist
 
             // ---- 程序员计算器：嵌在控制区和接收区之间，默认隐藏 ----
             // 外框和左侧功能区一样（带标题的 GroupBox），里面是无框的面板。
-            // 外框只钉在左上角并限制高度：窗口再高，计算器也不会被拉长、各元素不会散开
+            // 外框高度和左侧功能区完全一样（同一个上边缘、同一个下边缘），并且只钉在左上角：
+            // 窗口怎么变，外框都不会被拉长，里面的元素也就不会散开
             _calcBox = new GroupBox
             {
                 Text = "程序员计算器",
                 Location = new Point(266, 8),
-                Size = new Size(CalcPanelW, grpRxH),
+                Size = new Size(CalcPanelW, pnlLeft.Height),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
                 Visible = false
             };
             _calc = new CalcPanel { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
             _calcBox.Controls.Add(_calc);
-            _grpRx.SizeChanged += delegate(object s, EventArgs e) { FitCalcBox(); };
 
             Controls.AddRange(new Control[] { pnlLeft, _calcBox, _grpRx, strip });
-            FitCalcBox();
-        }
-
-        // 计算器外框限高：最多到面板的自然高度，窗口更高也不会把里面的元素拉开；
-        // 窗口比自然高度矮时跟着收一点（键盘按钮会缩到最小 26 px），不会裁掉位图
-        private void FitCalcBox()
-        {
-            if (_calcBox == null || _calc == null) return;
-            if (_calcInset < 0)
-                _calcInset = _calcBox.Height - _calcBox.DisplayRectangle.Height;   // 标题 + 边框
-            int h = Math.Min(_calc.NaturalHeight + _calcInset, _grpRx.Height);
-            if (_calcBox.Height != h) _calcBox.Height = h;
         }
 
         // 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
@@ -372,7 +359,6 @@ namespace SerialAssist
             _grpRx.Width = rxWidth;
             _grpRx.Left += show ? delta : -delta;
             _calcBox.Visible = show;
-            FitCalcBox();
             btnCalc.Text = show ? "隐藏计算器" : "程序员计算器";
 
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
