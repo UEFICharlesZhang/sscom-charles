@@ -1518,10 +1518,13 @@ class SerialTool(tk.Tk):
         ttk.Button(gb4, text="...", width=3, command=self._on_browse).grid(row=1, column=2, pady=2)
 
         # ---------- 程序员计算器：嵌在控制区和接收区之间，默认隐藏 ----------
-        # 外框和左侧功能区一样（ttk.LabelFrame），里面再放无框的面板
-        self.calc_box = ttk.LabelFrame(main, text="程序员计算器", padding=6)
+        # 外框和左侧功能区一样（ttk.LabelFrame），里面再放无框的面板。
+        # 外框放在一个占位框里并只占自然高度：窗口再高，计算器也不会被拉长、元素不会散开
+        self.calc_holder = tk.Frame(main)
+        self.calc_box = ttk.LabelFrame(self.calc_holder, text="程序员计算器", padding=6)
+        self.calc_box.pack(fill="x")            # 贴在上边缘，不随窗口拉长
         self.calc = CalcFrame(self.calc_box, self.mono_family, self.ui_family)
-        self.calc.pack(fill="both", expand=True)
+        self.calc.pack(fill="x")
 
         # ---------- 右侧接收区 ----------
         right = ttk.LabelFrame(main, text="接收区", padding=6)
@@ -1572,12 +1575,13 @@ class SerialTool(tk.Tk):
     # 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
     def _toggle_calc(self):
         if self.calc_visible:
-            self.calc_box.pack_forget()
+            self.calc_holder.pack_forget()
             self.btn_calc.configure(text="程序员计算器")
             self.calc_visible = False
             focus = self.txt
         else:
-            self.calc_box.pack(side="left", fill="y", padx=(0, 8), before=self.right_frame)
+            self.calc_holder.pack(side="left", fill="y", padx=(0, 8),
+                                  before=self.right_frame)
             self.btn_calc.configure(text="隐藏计算器")
             self.calc_visible = True
             focus = self.calc

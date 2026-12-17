@@ -408,6 +408,8 @@ namespace SerialAssist
         private const int KeyInsetX = 0;    // 键盘和上下各区块左右对齐，不再单独内缩
         // 各区块之间的纵向间距：四进制行 → 位宽按钮 → 位运算/移位下拉 → 数字键盘，全部一样
         private const int BlockGap = 8;
+        private const int RowH = 30;       // 位宽行 / 位运算行的高度
+        private int _natural;              // 面板自然高度（见构造函数）
 
         private static readonly string[] RadixNames = { "HEX", "DEC", "OCT", "BIN" };
         private static readonly int[] RadixVals = { 16, 10, 8, 2 };
@@ -476,9 +478,17 @@ namespace SerialAssist
             Controls.Add(top);
             Controls.Add(bitHost);
 
+            // 自然高度：键盘按钮取最大高度时整个面板刚好放满。
+            // 外面按这个高度给外框限高，窗口再高面板也不会跟着拉长、元素不会散开
+            _natural = top.Height + (RowH + BlockGap + RowH + BlockGap + 6 * KeyMaxH + 5 * KeyGap)
+                       + bitHost.Height;
+
             UpdateUi();
             LayoutGroup();
         }
+
+        // 面板自然高度（内容按最大键高排布时所需的高度）
+        public int NaturalHeight { get { return _natural; } }
 
         // ---- 顶部：算式 / 主显示 / 四进制 + 一条分隔线 ----
         private int BuildTop(Panel host)
@@ -745,13 +755,12 @@ namespace SerialAssist
         // 三栏之间的间距都是 BlockGap，键盘按钮高度随剩余空间伸缩（限制在合理范围内）
         private void LayoutGroup()
         {
-            const int rowH = 30;                       // 位宽行 / 位运算行的高度
             int avail = _keyHost.ClientSize.Height;
-            int kh = (avail - 2 * BlockGap - 2 * rowH - 5 * KeyGap) / 6;
+            int kh = (avail - 2 * BlockGap - 2 * RowH - 5 * KeyGap) / 6;
             if (kh < KeyMinH) kh = KeyMinH;
             if (kh > KeyMaxH) kh = KeyMaxH;
             int keysH = 6 * kh + 5 * KeyGap;
-            int groupH = rowH + BlockGap + rowH + BlockGap + keysH;
+            int groupH = RowH + BlockGap + RowH + BlockGap + keysH;
             int y0 = Math.Max(0, (avail - groupH) / 2);
 
             // 位宽按钮行：最后一个按钮吃掉除不尽的余数，整行右边缘正好落在 InnerX + InnerW
@@ -759,17 +768,17 @@ namespace SerialAssist
             for (int i = 0; i < 4; i++)
             {
                 int w = (i == 3) ? InnerW - 3 * (rowBtnW + 2) : rowBtnW;
-                _widthBtn[i].SetBounds(InnerX + i * (rowBtnW + 2), y0, w, rowH);
+                _widthBtn[i].SetBounds(InnerX + i * (rowBtnW + 2), y0, w, RowH);
             }
 
             // 位运算 / 移位下拉
-            int y1 = y0 + rowH + BlockGap;
+            int y1 = y0 + RowH + BlockGap;
             int halfW = (InnerW - 4) / 2;
-            _btnBitwise.SetBounds(InnerX, y1, halfW, rowH);
-            _btnShift.SetBounds(InnerX + halfW + 4, y1, InnerW - halfW - 4, rowH);
+            _btnBitwise.SetBounds(InnerX, y1, halfW, RowH);
+            _btnShift.SetBounds(InnerX + halfW + 4, y1, InnerW - halfW - 4, RowH);
 
             // 键盘
-            int y2 = y1 + rowH + BlockGap;
+            int y2 = y1 + RowH + BlockGap;
             int blockW = InnerW - 2 * KeyInsetX;
             int kw = (blockW - 4 * KeyGap) / 5;
             int rem = blockW - 4 * KeyGap - 5 * kw;   // 余数给最后一列，保证左右严格对称
