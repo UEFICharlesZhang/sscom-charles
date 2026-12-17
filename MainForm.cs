@@ -121,7 +121,7 @@ namespace SerialAssist
             Font = new Font("Microsoft YaHei UI", 9F);
 
             // receive area sized for a 80 cols x 120 rows terminal (height capped by screen)
-            var termFont = new Font("Consolas", 9.5F);
+            var termFont = new Font(TermScreen.AsciiFontName, TermScreen.AsciiSizePt);
             var m10 = TextRenderer.MeasureText("MMMMMMMMMM", termFont, Size.Empty, TextFormatFlags.NoPadding);
             int charW = Math.Max(1, (int)Math.Ceiling(m10.Width / 10f));
             int lineH = (int)Math.Ceiling(termFont.GetHeight());
@@ -293,7 +293,7 @@ namespace SerialAssist
                 Location = new Point(10, 22),
                 Size = new Size(rxW, rxH),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right,
-                Font = new Font("Consolas", 9.5F),
+                Font = new Font(TermScreen.AsciiFontName, TermScreen.AsciiSizePt),
                 ImeMode = ImeMode.Disable,
                 WordWrap = true,
                 BorderStyle = BorderStyle.Fixed3D
@@ -908,8 +908,9 @@ namespace SerialAssist
 
         private void ProcessTerminal(string s)
         {
-            foreach (char c in s)
+            for (int idx = 0; idx < s.Length; idx++)
             {
+                char c = s[idx];
                 if (_oscStPending)
                 {
                     _oscStPending = false;
@@ -994,7 +995,12 @@ namespace SerialAssist
                 else if (c >= ' ')
                 {
                     InsertTimeStamp();
-                    _termScreen.Put(c);
+                    if (char.IsHighSurrogate(c) && idx + 1 < s.Length && char.IsLowSurrogate(s[idx + 1]))
+                    {
+                        _termScreen.Put(new string(new char[] { c, s[idx + 1] }));
+                        idx++;
+                    }
+                    else _termScreen.Put(c);
                 }
             }
             _termDirty = true;
@@ -1395,13 +1401,63 @@ namespace SerialAssist
     // absolute cursor positioning and SGR colors used by UEFI menus.
     public class TermScreen
     {
-        private struct Cell { public char C; public int A; }
+        private struct Cell { public string S; public int A; }
         private System.Collections.Generic.List<System.Collections.Generic.List<Cell>> rows =
             new System.Collections.Generic.List<System.Collections.Generic.List<Cell>>();
         private System.Collections.Generic.List<Cell> cur;
         public int Row, Col;
         private int attr;
         private const int FG = 0x0F, BG = 0xF0, BOLD = 0x100, REV = 0x200;
+
+        // 终端字体：ASCII 用 Consolas；双宽字符（汉字/全角/emoji）单独用一个中文字体，
+        // 字号按实测宽度换算成"1 个全角 = 2 个半角格"，否则网格对不齐
+        public static readonly string AsciiFontName = "Consolas";
+        public static readonly float AsciiSizePt = 9.5f;
+        public static readonly string CjkFontName = PickCjkFont();
+        public static readonly int AsciiFs = (int)Math.Round(AsciiSizePt * 2f);
+        public static readonly int CjkFs = ComputeCjkFs();
+
+        private static string PickCjkFont()
+        {
+            // 顺序：先等宽中文字体，再覆盖简体字最全的，最后才是日韩字体（缺字会回退）
+            string[] want = { "NSimSun", "SimSun", "Microsoft YaHei UI", "Noto Sans SC",
+                              "MS Gothic", "Malgun Gothic", "Yu Gothic" };
+            try
+            {
+                using (var f = new System.Drawing.Text.InstalledFontCollection())
+                {
+                    var have = new System.Collections.Generic.List<string>();
+                    foreach (var fam in f.Families) have.Add(fam.Name);
+                    foreach (var w in want) if (have.Contains(w)) return w;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static float MeasureAdvance(string family, float sizePt, string sample)
+        {
+            using (var f = new Font(family, sizePt, FontStyle.Regular, GraphicsUnit.Point))
+            {
+                return TextRenderer.MeasureText(sample, f, Size.Empty, TextFormatFlags.NoPadding).Width;
+            }
+        }
+
+        // 让中文字体的全角步进正好等于 2 个 ASCII 格（RTF 的 \fsN 以半磅为单位）
+        private static int ComputeCjkFs()
+        {
+            if (CjkFontName == null) return AsciiFs;
+            try
+            {
+                float a = MeasureAdvance(AsciiFontName, AsciiSizePt, "MMMMMMMMMM") / 10f;
+                float c = MeasureAdvance(CjkFontName, AsciiSizePt, "中中中中中中中中中中") / 10f;
+                if (a <= 0f || c <= 0f) return AsciiFs;
+                float size = AsciiSizePt * (2f * a) / c;
+                size = Math.Max(4f, Math.Min(40f, size));
+                return (int)Math.Round(size * 2f);
+            }
+            catch { return AsciiFs; }
+        }
 
         public TermScreen() { Clear(); }
 
@@ -1424,13 +1480,141 @@ namespace SerialAssist
             cur = rows[Row];
         }
 
-        public void Put(char c)
+        // ---- 调试/自测用：只读访问网格 ----
+        public int RowCount { get { return rows.Count; } }
+        public int ColCount(int row) { return (row >= 0 && row < rows.Count) ? rows[row].Count : 0; }
+        public string CellText(int row, int col)
         {
+            if (row < 0 || row >= rows.Count) return null;
+            var r = rows[row];
+            if (col < 0 || col >= r.Count) return null;
+            return r[col].S;
+        }
+
+        // ---- 东亚宽度：0 = 零宽/组合字符，1 = 半角，2 = 双宽 ----
+        private static bool IsZeroWidth(int cp)
+        {
+            return (cp >= 0x0300 && cp <= 0x036F)
+                || (cp >= 0x0483 && cp <= 0x0489)
+                || (cp >= 0x0591 && cp <= 0x05BD)
+                || (cp >= 0x0610 && cp <= 0x061A)
+                || (cp >= 0x064B && cp <= 0x065F)
+                || (cp >= 0x0E31 && cp <= 0x0E3A)
+                || (cp >= 0x1AB0 && cp <= 0x1AFF)
+                || (cp >= 0x1DC0 && cp <= 0x1DFF)
+                || (cp >= 0x20D0 && cp <= 0x20FF)
+                || (cp >= 0x200B && cp <= 0x200F)
+                || (cp >= 0x202A && cp <= 0x202E)
+                || (cp >= 0x2060 && cp <= 0x2064)
+                || (cp >= 0x302A && cp <= 0x302D)
+                || (cp == 0x3099 || cp == 0x309A)
+                || (cp >= 0xFE00 && cp <= 0xFE0F)
+                || (cp >= 0xFE20 && cp <= 0xFE2F)
+                || cp == 0xFEFF
+                || (cp >= 0xE0100 && cp <= 0xE01EF);
+        }
+
+        private static bool IsWide(int cp)
+        {
+            return (cp >= 0x1100 && cp <= 0x115F)
+                || (cp >= 0x2E80 && cp <= 0x303E)
+                || (cp >= 0x3041 && cp <= 0x33FF)
+                || (cp >= 0x3400 && cp <= 0x4DBF)
+                || (cp >= 0x4E00 && cp <= 0x9FFF)
+                || (cp >= 0xA000 && cp <= 0xA4CF)
+                || (cp >= 0xAC00 && cp <= 0xD7A3)
+                || (cp >= 0xF900 && cp <= 0xFAFF)
+                || (cp >= 0xFE10 && cp <= 0xFE19)
+                || (cp >= 0xFE30 && cp <= 0xFE6F)
+                || (cp >= 0xFF00 && cp <= 0xFF60)
+                || (cp >= 0xFFE0 && cp <= 0xFFE6)
+                || (cp >= 0x1F300 && cp <= 0x1F64F)
+                || (cp >= 0x1F680 && cp <= 0x1F6FF)
+                || (cp >= 0x1F900 && cp <= 0x1F9FF)
+                || (cp >= 0x20000 && cp <= 0x2FFFD)
+                || (cp >= 0x30000 && cp <= 0x3FFFD);
+        }
+
+        private static int CodePointWidth(int cp)
+        {
+            if (cp < 32 || (cp >= 0x7F && cp < 0xA0)) return 0;
+            if (IsZeroWidth(cp)) return 0;
+            if (IsWide(cp)) return 2;
+            return 1;
+        }
+
+        public static int TextWidth(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return 0;
+            if (s.Length >= 2 && char.IsHighSurrogate(s[0]) && char.IsLowSurrogate(s[1]))
+                return CodePointWidth(char.ConvertToUtf32(s[0], s[1]));
+            return CodePointWidth(s[0]);
+        }
+
+        private void SetCell(int col, Cell cell)
+        {
+            if (col < cur.Count) cur[col] = cell;
+            else cur.Add(cell);
+        }
+
+        // 覆盖 col 之前，把被切开的双宽字符的另一半补成空格
+        private void BreakWide(int col)
+        {
+            if (col >= cur.Count) return;
+            if (cur[col].S == "")
+            {
+                if (col > 0) { var p = cur[col - 1]; cur[col - 1] = new Cell { S = " ", A = p.A }; }
+            }
+            else if (col + 1 < cur.Count && cur[col + 1].S == "")
+            {
+                var n = cur[col + 1];
+                cur[col + 1] = new Cell { S = " ", A = n.A };
+            }
+        }
+
+        // 擦除/截断之后清理孤儿占位格：占位格的前一格必须是双宽字符
+        private void FixOrphans()
+        {
+            for (int i = 0; i < cur.Count; i++)
+            {
+                if (cur[i].S == "")
+                {
+                    string prev = i > 0 ? cur[i - 1].S : null;
+                    if (string.IsNullOrEmpty(prev) || TextWidth(prev) != 2)
+                        cur[i] = new Cell { S = " ", A = cur[i].A };
+                }
+            }
+        }
+
+        public void Put(char c) { Put(c.ToString()); }
+
+        public void Put(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return;
             EnsureRow();
-            while (cur.Count < Col) cur.Add(new Cell { C = ' ', A = 0 });
-            if (Col < cur.Count) cur[Col] = new Cell { C = c, A = attr };
-            else cur.Add(new Cell { C = c, A = attr });
-            Col++;
+            int w = TextWidth(s);
+            if (w == 0)
+            {
+                // 组合/零宽字符：附着到前一个真实单元格，不占列
+                int i = Math.Min(Col, cur.Count) - 1;
+                while (i >= 0 && cur[i].S == "") i--;
+                if (i >= 0) { var c0 = cur[i]; cur[i] = new Cell { S = c0.S + s, A = c0.A }; }
+                return;
+            }
+            while (cur.Count < Col) cur.Add(new Cell { S = " ", A = 0 });
+            BreakWide(Col);
+            if (w == 2)
+            {
+                BreakWide(Col + 1);
+                SetCell(Col, new Cell { S = s, A = attr });
+                SetCell(Col + 1, new Cell { S = "", A = attr });
+                Col += 2;
+            }
+            else
+            {
+                SetCell(Col, new Cell { S = s, A = attr });
+                Col += 1;
+            }
         }
 
         public void LineFeed() { Row++; Col = 0; EnsureRow(); }
@@ -1439,7 +1623,13 @@ namespace SerialAssist
         {
             EnsureRow();
             if (Col > 0) Col--;
-            if (Col < cur.Count) cur[Col] = new Cell { C = ' ', A = 0 };
+            // 落在双宽字符的后半格：退到前半格，整格擦除
+            if (Col < cur.Count && cur[Col].S == "" && Col > 0) Col--;
+            if (Col < cur.Count)
+            {
+                BreakWide(Col);
+                cur[Col] = new Cell { S = " ", A = 0 };
+            }
         }
 
         private static int P(string s, int def)
@@ -1475,6 +1665,7 @@ namespace SerialAssist
                         else if (j == 0)
                         {
                             EnsureRow();
+                            BreakWide(Col);
                             if (cur.Count > Col) cur.RemoveRange(Col, cur.Count - Col);
                             while (rows.Count > Row + 1) rows.RemoveAt(rows.Count - 1);
                         }
@@ -1484,8 +1675,8 @@ namespace SerialAssist
                     {
                         int k = ps.Length > 0 ? P(ps[0], 0) : 0;
                         EnsureRow();
-                        if (k == 0) { if (cur.Count > Col) cur.RemoveRange(Col, cur.Count - Col); }
-                        else if (k == 1) { for (int i = 0; i < Col && i < cur.Count; i++) cur[i] = new Cell { C = ' ', A = 0 }; }
+                        if (k == 0) { BreakWide(Col); if (cur.Count > Col) cur.RemoveRange(Col, cur.Count - Col); }
+                        else if (k == 1) { for (int i = 0; i < Col && i < cur.Count; i++) cur[i] = new Cell { S = " ", A = 0 }; FixOrphans(); }
                         else cur.Clear();
                         break;
                     }
@@ -1519,10 +1710,13 @@ namespace SerialAssist
         public string RenderRtf()
         {
             var sb = new StringBuilder();
-            sb.Append(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern\fcharset0 Consolas;}}{\colortbl ;");
+            sb.Append(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern\fcharset0 " + AsciiFontName + @";}");
+            if (CjkFontName != null) sb.Append(@"{\f1\fnil\fcharset134 " + CjkFontName + @";}");
+            sb.Append("}{\\colortbl ;");
             for (int i = 0; i < 16; i++)
                 sb.Append("\\red" + ((RtfColors[i] >> 16) & 0xFF) + "\\green" + ((RtfColors[i] >> 8) & 0xFF) + "\\blue" + (RtfColors[i] & 0xFF) + ";");
-            sb.Append("}\\f0\\fs19 ");
+            sb.Append("}\\f0\\fs" + AsciiFs + " ");
+            int curF = 0, curFs = AsciiFs;
 
             for (int r = 0; r < rows.Count; r++)
             {
@@ -1545,12 +1739,30 @@ namespace SerialAssist
                     else sb.Append("\\cf0 ");
                     if (bg > 0) sb.Append("\\highlight" + bg + " ");
                     else sb.Append("\\highlight0 ");
-                    for (int k = i; k < j; k++) AppendRtfChar(sb, row[k].C);
+                    for (int k = i; k < j; k++)
+                    {
+                        if (row[k].S == "") continue;      // 双宽字符的占位格
+                        bool wide = TextWidth(row[k].S) == 2;
+                        int f = (wide && CjkFontName != null) ? 1 : 0;
+                        int fs = f == 1 ? CjkFs : AsciiFs;
+                        if (f != curF || fs != curFs)
+                        {
+                            sb.Append("\\f" + f + "\\fs" + fs + " ");
+                            curF = f; curFs = fs;
+                        }
+                        AppendRtfText(sb, row[k].S);
+                    }
                     i = j;
                 }
             }
             sb.Append("}");
             return sb.ToString();
+        }
+
+        private static void AppendRtfText(StringBuilder sb, string s)
+        {
+            if (string.IsNullOrEmpty(s)) return;   // 双宽字符的占位格：不输出
+            foreach (char c in s) AppendRtfChar(sb, c);
         }
 
         private static void AppendRtfChar(StringBuilder sb, char c)
@@ -1559,7 +1771,7 @@ namespace SerialAssist
             else if (c == '{') sb.Append(@"\{");
             else if (c == '}') sb.Append(@"\}");
             else if (c < 128) sb.Append(c);
-            else sb.Append("\\u" + (int)c + "?");
+            else sb.Append("\\u" + (short)c + "?");   // RTF 的 \uN 是有符号 16 位
         }
 
         public string Render()
@@ -1570,8 +1782,8 @@ namespace SerialAssist
                 if (r > 0) sb.Append("\r\n");
                 var row = rows[r];
                 int end = row.Count;
-                while (end > 0 && row[end - 1].C == ' ') end--;
-                for (int i = 0; i < end; i++) sb.Append(row[i].C);
+                while (end > 0 && row[end - 1].S == " ") end--;
+                for (int i = 0; i < end; i++) sb.Append(row[i].S);
             }
             return sb.ToString();
         }

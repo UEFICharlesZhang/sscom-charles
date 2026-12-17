@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import zlib
 from datetime import datetime
 
@@ -225,8 +226,26 @@ def _png_bytes(width, height, rows):
     return png
 
 
+def _char_width(c):
+    """一个字符在终端里占几列：0 = 零宽/组合字符，1 = 半角，2 = 东亚双宽。"""
+    o = ord(c)
+    if o < 32 or 0x7F <= o < 0xA0:
+        return 0
+    if unicodedata.combining(c):
+        return 0
+    if unicodedata.category(c) in ("Mn", "Me", "Cf"):
+        return 0
+    if unicodedata.east_asian_width(c) in ("W", "F"):
+        return 2
+    return 1
+
+
 class TermScreen(object):
-    """网格终端模型（行 x 列 + 光标 + 属性），支持绝对定位与 SGR 颜色。"""
+    """网格终端模型（行 x 列 + 光标 + 属性），支持绝对定位与 SGR 颜色。
+
+    单元格是 (文本, 属性)。双宽字符（汉字/全角/emoji）占两格：前一格存字符，
+    后一格存 "" 作为占位，渲染时跳过占位格，这样列数与真实终端一致。
+    """
 
     FG = 0x0F
     BG = 0xF0
@@ -258,15 +277,63 @@ class TermScreen(object):
             self.Row -= 500
         self.cur = self.rows[self.Row]
 
-    def Put(self, c):
-        self._ensure_row()
+    def _pad(self):
         while len(self.cur) < self.Col:
             self.cur.append((" ", 0))
-        if self.Col < len(self.cur):
-            self.cur[self.Col] = (c, self.attr)
+
+    def _break_wide(self, col):
+        """覆盖 col 之前，把被切开的双宽字符的另一半补成空格。"""
+        if col >= len(self.cur):
+            return
+        ch, a = self.cur[col]
+        if ch == "":                       # 后半格：前半格补空格
+            if col > 0:
+                pch, pa = self.cur[col - 1]
+                self.cur[col - 1] = (" ", pa)
+        elif col + 1 < len(self.cur) and self.cur[col + 1][0] == "":
+            nch, na = self.cur[col + 1]    # 前半格：后半格补空格
+            self.cur[col + 1] = (" ", na)
+
+    def _fix_orphans(self):
+        """擦除/截断之后清理孤儿占位格：占位格的前一格必须是双宽字符。"""
+        row = self.cur
+        for i in range(len(row)):
+            if row[i][0] == "":
+                prev = row[i - 1][0] if i > 0 else ""
+                if not prev or _char_width(prev[0]) != 2:
+                    row[i] = (" ", row[i][1])
+
+    def Put(self, c):
+        self._ensure_row()
+        w = _char_width(c)
+        if w == 0:
+            # 组合/零宽字符：附着到前一个真实单元格，不占列
+            i = min(self.Col, len(self.cur)) - 1
+            while i >= 0 and self.cur[i][0] == "":
+                i -= 1
+            if i >= 0:
+                ch, a = self.cur[i]
+                self.cur[i] = (ch + c, a)
+            return
+        self._pad()
+        self._break_wide(self.Col)
+        if w == 2:
+            self._break_wide(self.Col + 1)
+            if self.Col < len(self.cur):
+                self.cur[self.Col] = (c, self.attr)
+            else:
+                self.cur.append((c, self.attr))
+            if self.Col + 1 < len(self.cur):
+                self.cur[self.Col + 1] = ("", self.attr)
+            else:
+                self.cur.append(("", self.attr))
+            self.Col += 2
         else:
-            self.cur.append((c, self.attr))
-        self.Col += 1
+            if self.Col < len(self.cur):
+                self.cur[self.Col] = (c, self.attr)
+            else:
+                self.cur.append((c, self.attr))
+            self.Col += 1
 
     def LineFeed(self):
         self.Row += 1
@@ -277,7 +344,11 @@ class TermScreen(object):
         self._ensure_row()
         if self.Col > 0:
             self.Col -= 1
+        # 落在双宽字符的后半格：退到前半格，整格擦除
+        if self.Col < len(self.cur) and self.cur[self.Col][0] == "" and self.Col > 0:
+            self.Col -= 1
         if self.Col < len(self.cur):
+            self._break_wide(self.Col)
             self.cur[self.Col] = (" ", 0)
 
     @staticmethod
@@ -318,6 +389,7 @@ class TermScreen(object):
                 self.Clear()
             elif j == 0:
                 self._ensure_row()
+                self._break_wide(self.Col)      # 光标落在双宽字符后半格时，先补空格
                 if len(self.cur) > self.Col:
                     del self.cur[self.Col:]
                 while len(self.rows) > self.Row + 1:
@@ -326,11 +398,13 @@ class TermScreen(object):
             k = self._p(ps[0], 0) if ps else 0
             self._ensure_row()
             if k == 0:
+                self._break_wide(self.Col)
                 if len(self.cur) > self.Col:
                     del self.cur[self.Col:]
             elif k == 1:
                 for i in range(min(self.Col, len(self.cur))):
                     self.cur[i] = (" ", 0)
+                self._fix_orphans()
             else:
                 self.cur[:] = []
         elif cmd == "m":
@@ -1178,7 +1252,7 @@ class SerialTool(tk.Tk):
                 j = i
                 while j < n and row[j][1] == a:
                     j += 1
-                txt.insert("end", "".join(c for c, _ in row[i:j]), (self._tag_for(a),))
+                txt.insert("end", "".join(c for c, _ in row[i:j] if c), (self._tag_for(a),))
                 i = j
         txt.see("end")
 
