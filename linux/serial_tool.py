@@ -745,8 +745,8 @@ class CalcFrame(tk.Frame):
     """程序员计算器面板（参考 Windows 计算器的程序员页布局）。
 
     结构：算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 位宽 → 位运算 → 移位方式 → 键盘
-          → 分隔线 → 64 位位图。
-    位图放在最下面（和 Windows 计算器一样），位按钮无边框，面板整体也不带外框。
+          → 记忆功能区 → [底部停靠] 分隔线 + 64 位位图。
+    位图钉在面板最下面（和 Windows 计算器一样），位按钮无边框，组号标在它对应的那个位的正下方。
     键盘区沿用原版的 5 列布局，括号（表达式栈）不支持，位置换成 AND / OR。
     """
 
@@ -768,20 +768,24 @@ class CalcFrame(tk.Frame):
         ("E", "1", "2", "3", "+"),
         ("F", "neg", "0", "=", "="),
     )
+    MEM_OPS = (("mc", "MC"), ("mr", "MR"), ("ms", "MS"), ("m+", "M+"), ("m-", "M−"))
 
     PAD = 6            # 面板左右内边距
     VAL_W = 310        # 四进制数值区固定宽度：64 位二进制要能完整放下
     ROW_H = 20
+    BIT_GAP = 8        # 位图里每 4 位一组的间隔
 
     def __init__(self, master, mono_family, ui_family):
         tk.Frame.__init__(self, master)          # 不带外框
         self.c = ProgCalc()
+        self.mem = 0
         self.mono_family = mono_family
         self.font_expr = tkfont.Font(family=ui_family, size=9)
         self.font_disp = tkfont.Font(family=mono_family, size=16, weight="bold")
-        self.font_bit = tkfont.Font(family=mono_family, size=8)
         self.font_lbl = tkfont.Font(family=ui_family, size=9)
         self.font_key = tkfont.Font(family=ui_family, size=11)
+        self.font_mem = tkfont.Font(family=mono_family, size=10)
+        self.font_bit = tkfont.Font(family=mono_family, size=12, weight="bold")
         self._radix_row = []
         self._radix_bar = []
         self._radix_nm = []
@@ -790,6 +794,7 @@ class CalcFrame(tk.Frame):
         self._bit_btn = {}
         self._digit_btn = {}
         self._btn_clear = None
+        self._lbl_mem = None
         self._cmb_shift = None
         self._build()
         self.refresh()
@@ -804,6 +809,14 @@ class CalcFrame(tk.Frame):
             if f.measure("0" * max_chars) <= avail:
                 return f
         return f
+
+    def _measure_bit_btn(self):
+        b = tk.Button(self, text="0", width=2, font=self.font_bit, relief="flat", bd=0,
+                      highlightthickness=0, padx=0, pady=0)
+        b.update_idletasks()
+        w, h = b.winfo_reqwidth(), b.winfo_reqheight()
+        b.destroy()
+        return w, h
 
     def _build(self):
         pad = self.PAD
@@ -884,28 +897,59 @@ class CalcFrame(tk.Frame):
                 if len(kid) == 1 and kid in DIGITS:
                     self._digit_btn[DIGITS.index(kid)] = b
 
-        # 分隔线 + 64 位位图：4 行 × 16 位，按半字节分组，组号标在每行下方
-        # 位按钮无边框（原版也是），只靠间距和颜色区分
-        tk.Frame(self, height=1, bg=CALC_DIVIDER).pack(fill="x", padx=pad, pady=(10, 6))
-
+        # 记忆功能区（位图下移到底部后空出来的那一段）
         f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(0, pad))
-        for g in range(4):
-            f.columnconfigure(g * 5 + 4, minsize=6)
+        f.pack(fill="x", padx=pad, pady=(10, 0))
+        tk.Label(f, text="记忆", font=self.font_lbl).pack(side="left")
+        self._lbl_mem = tk.Label(f, text="0", anchor="w", font=self.font_mem, fg="gray")
+        self._lbl_mem.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        f = tk.Frame(self)
+        f.pack(fill="x", padx=pad, pady=(2, 0))
+        for op, txt in self.MEM_OPS:
+            b = tk.Button(f, text=txt, font=self.font_lbl, relief="flat", bd=1, takefocus=0,
+                          command=lambda o=op: self._mem_op(o))
+            b.pack(side="left", fill="x", expand=True, padx=1)
+
+        self._build_bit_area(base)
+
+    # 底部停靠：分隔线 + 64 位位图（4 行 × 16 位，按半字节分组）
+    # 位按钮无边框（原版也是），只靠间距和颜色区分；左右边距对称
+    def _build_bit_area(self, base):
+        pad = self.PAD
+        host = tk.Frame(self)
+        host.pack(side="bottom", fill="x", padx=pad, pady=(0, pad))
+        tk.Frame(host, height=1, bg=CALC_DIVIDER).pack(fill="x", pady=(10, 8))
+
+        self.update_idletasks()
+        inner = self._radix_row[0].winfo_reqwidth()      # 与四进制行同宽
+        # 字号自适应：16 个位按钮 + 3 个组间隔要放得下
+        for size in (12, 11, 10, 9):
+            self.font_bit.configure(size=size)
+            bw, bh = self._measure_bit_btn()
+            if 16 * bw + 3 * self.BIT_GAP <= inner:
+                break
+        left = max(0, (inner - 16 * bw - 3 * self.BIT_GAP) // 2)   # 左右边距相等
+
+        grid = tk.Frame(host)
+        grid.pack(fill="x")
+        for g in range(5):                      # 0/5/10/15/20 是间隔列
+            col = g * 5
+            grid.columnconfigure(col, minsize=left if g in (0, 4) else self.BIT_GAP)
         for r in range(4):
             for p in range(16):
                 bit = 63 - (r * 16 + p)
                 g = p // 4
-                b = tk.Button(f, text="0", width=2, font=self.font_bit, relief="flat",
+                b = tk.Button(grid, text="0", width=2, font=self.font_bit, relief="flat",
                               bd=0, highlightthickness=0, padx=0, pady=0, bg=base,
                               takefocus=0, command=lambda i=bit: self._flip(i))
-                b.grid(row=r * 2, column=g * 5 + (p % 4), padx=0, pady=0)
+                b.grid(row=r * 2, column=1 + g * 5 + (p % 4), padx=0, pady=0)
                 self._bit_btn[bit] = b
             for g in range(4):
+                # 组号标在它对应的那一位（该组最低位）的正下方，和 Windows 计算器一样
                 low = 60 - r * 16 - g * 4
-                tk.Label(f, text=str(low), font=self.font_bit, fg="gray", bg=base,
-                         padx=0, pady=0).grid(
-                    row=r * 2 + 1, column=g * 5, columnspan=4, sticky="we")
+                tk.Label(grid, text=str(low), font=self.font_lbl, fg="gray", bg=base,
+                         anchor="center", padx=0, pady=0).grid(
+                    row=r * 2 + 1, column=1 + g * 5 + 3, sticky="we")
 
     # ---------------------------------------------------------- 操作
     def _pick_radix(self, i):
@@ -936,6 +980,26 @@ class CalcFrame(tk.Frame):
         if i >= 0:
             self.c.set_shift_mode(self.SHIFT_VALS[i])
             self.refresh()
+        self.focus_set()
+
+    # 记忆功能：单槽存储，按当前位宽截断
+    def _mem_op(self, op):
+        c = self.c
+        m = c.mask()
+        if op == "mc":
+            self.mem = 0
+        elif op == "mr":
+            if c.error:
+                c.clear_all()
+            c.value = self.mem & m
+            c.typing = False
+        elif op == "ms":
+            self.mem = c.value & m
+        elif op == "m+":
+            self.mem = (self.mem + c.value) & m
+        elif op == "m-":
+            self.mem = (self.mem - c.value) & m
+        self.refresh()
         self.focus_set()
 
     def press(self, kid):
@@ -1043,6 +1107,10 @@ class CalcFrame(tk.Frame):
             b.configure(state="normal" if d < c.radix else "disabled")
 
         self._btn_clear.configure(text="C" if c.value == 0 else "CE")
+
+        mem = self.mem & c.mask()
+        self._lbl_mem.configure(text=c.format_in(mem, c.radix),
+                                fg=CALC_ACCENT if mem else "gray")
 
         for i, mode in enumerate(self.SHIFT_VALS):
             if mode == c.shift_mode and self._cmb_shift.current() != i:

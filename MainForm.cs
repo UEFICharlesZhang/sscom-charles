@@ -329,17 +329,14 @@ namespace SerialAssist
             strip.Items.AddRange(new ToolStripItem[] { lblStatus, lblRxCount, lblTxCount });
 
             // ---- 程序员计算器：嵌在控制区和接收区之间，默认隐藏 ----
+            // 面板占满整列高度：位图钉在底部，中间空出来的一段是记忆功能区
             _calc = new CalcPanel
             {
                 Location = new Point(266, 8),
                 Size = new Size(CalcPanelW, grpRxH),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom,
                 Visible = false
             };
-            // 面板高度按内容算，不占满整列
-            int calcH = 0;
-            foreach (Control ctl in _calc.Controls) calcH = Math.Max(calcH, ctl.Bottom);
-            _calc.Size = new Size(CalcPanelW, Math.Min(grpRxH, calcH + 10));
 
             Controls.AddRange(new Control[] { pnlLeft, _calc, _grpRx, strip });
         }

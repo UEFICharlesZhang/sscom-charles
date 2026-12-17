@@ -336,8 +336,9 @@ namespace SerialAssist
     }
 
     // 程序员计算器面板（参考 Windows 计算器的程序员页布局）。
-    // 结构：算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 位宽 → 位运算 → 移位方式 → 键盘 → 分隔线 → 64 位位图。
-    // 位图放在最下面（和 Windows 计算器一样），位按钮无边框，面板整体也不带外框。
+    // 结构：算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 位宽 → 位运算 → 移位方式 → 键盘
+    //       → 记忆功能区 → [底部停靠] 分隔线 + 64 位位图。
+    // 位图钉在面板最下面（和 Windows 计算器一样），位按钮无边框，组号标在它对应的那个位的正下方。
     // 键盘区沿用原版的 5 列布局，括号（表达式栈）不支持，位置换成 AND / OR。
     public class CalcPanel : Panel
     {
@@ -353,10 +354,12 @@ namespace SerialAssist
         private static readonly int[] WidthVals = { 64, 32, 16, 8 };
         private static readonly string[] ShiftNames = { "算术移位", "逻辑移位", "循环移位", "带进位循环移位" };
         private static readonly string[] ShiftVals = { "arith", "logical", "rotate", "rotate_carry" };
+        private static readonly string[] MemOps = { "mc", "mr", "ms", "m+", "m-" };
+        private static readonly string[] MemText = { "MC", "MR", "MS", "M+", "M−" };
 
         private readonly ProgCalc _c = new ProgCalc();
         private readonly Color _bg;
-        private Label _lblExpr, _lblDisp;
+        private Label _lblExpr, _lblDisp, _lblMem;
         private readonly Panel[] _radixRow = new Panel[4];
         private readonly Panel[] _radixBar = new Panel[4];
         private readonly Label[] _radixVal = new Label[4];
@@ -365,12 +368,12 @@ namespace SerialAssist
         private readonly Button[] _digitBtn = new Button[16];
         private Button _btnClear;
         private ComboBox _cmbShift;
+        private ulong _mem = 0;
 
         public CalcPanel()
         {
             SetStyle(ControlStyles.Selectable, true);
             TabStop = true;
-            AutoScroll = true;
             Font = new Font("Microsoft YaHei UI", 9F);
             _bg = BackColor;
 
@@ -550,25 +553,63 @@ namespace SerialAssist
                     Controls.Add(b);
                 }
             }
-            y += 6 * (kh + kg) + 8;
+            y += 6 * (kh + kg) + 10;
 
-            // ---- 分隔线 + 64 位位图：4 行 × 16 位，按半字节分组，组号标在每行下方 ----
-            // 位按钮无边框（原版也是），只靠间距和颜色区分
+            // ---- 记忆功能区（位图上移到面板底部后空出来的那一段）----
+            Label lblMem = new Label { Text = "记忆", Location = new Point(InnerX, y + 4), Size = new Size(34, 18) };
+            _lblMem = new Label
+            {
+                Location = new Point(InnerX + 38, y + 2),
+                Size = new Size(InnerW - 38, 18),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Consolas", 9F),
+                ForeColor = Color.Gray
+            };
+            Controls.Add(lblMem);
+            Controls.Add(_lblMem);
+            y += 24;
+            int memW = (InnerW - 4 * 2) / 5;
+            for (int i = 0; i < 5; i++)
+            {
+                string op = MemOps[i];
+                Button b = new Button
+                {
+                    Text = MemText[i],
+                    Location = new Point(InnerX + i * (memW + 2), y),
+                    Size = new Size(memW, 26),
+                    FlatStyle = FlatStyle.Flat
+                };
+                b.Click += delegate(object s, EventArgs e) { MemOp(op); };
+                Controls.Add(b);
+            }
+            y += 32;
+
+            // ---- 底部停靠：分隔线 + 64 位位图（4 行 × 16 位，按半字节分组）----
+            // 位按钮无边框（原版也是），只靠间距和颜色区分；左右边距对称
+            const int bgap = 8, bh = 26, blabel = 13, bpitch = bh + blabel + 5;
+            const int bitTop = 10;
+            int bw = (InnerW - 3 * bgap) / 16;
+            int gridW = 16 * bw + 3 * bgap;
+            int bleft = (InnerW - gridW) / 2;      // 左右边距相等
+            Panel bitHost = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = bitTop + 4 * bpitch + 6,
+                BackColor = _bg
+            };
             Panel divider = new Panel
             {
-                Location = new Point(InnerX, y),
+                Location = new Point(InnerX, 0),
                 Size = new Size(InnerW, 1),
                 BackColor = Color.FromArgb(180, 180, 180)
             };
-            Controls.Add(divider);
-            y += 8;
+            bitHost.Controls.Add(divider);
 
-            const int bleft = 18, bgap = 8, bh = 22;
-            int bw = (InnerW - bleft - 3 * bgap) / 16;
-            const int bpitch = 36;
+            Font bitFont = new Font("Consolas", 12F, FontStyle.Bold);
+            Font lblFont = new Font("Consolas", 8F);
             for (int r = 0; r < 4; r++)
             {
-                int rowY = y + r * bpitch;
+                int rowY = bitTop + r * bpitch;
                 for (int p = 0; p < 16; p++)
                 {
                     int bit = 63 - (r * 16 + p);
@@ -579,7 +620,7 @@ namespace SerialAssist
                         Location = new Point(bx, rowY),
                         Size = new Size(bw, bh),
                         FlatStyle = FlatStyle.Flat,
-                        Font = new Font("Consolas", 9F),
+                        Font = bitFont,
                         BackColor = _bg,
                         Text = "0",
                         TabStop = false
@@ -595,24 +636,26 @@ namespace SerialAssist
                         Focus();
                     };
                     _bitBtn[bit] = b;
-                    Controls.Add(b);
+                    bitHost.Controls.Add(b);
                 }
                 for (int g = 0; g < 4; g++)
                 {
+                    // 组号标在它对应的那一位（该组最低位）的正下方，和 Windows 计算器一样
                     int lowBit = 60 - r * 16 - g * 4;
+                    int bx = InnerX + bleft + g * (4 * bw + bgap) + 3 * bw;
                     Label l = new Label
                     {
                         Text = lowBit.ToString(),
-                        Location = new Point(InnerX + bleft + g * (4 * bw + bgap), rowY + bh),
-                        Size = new Size(4 * bw, 12),
+                        Location = new Point(bx, rowY + bh),
+                        Size = new Size(bw, blabel),
                         TextAlign = ContentAlignment.MiddleCenter,
-                        Font = new Font("Consolas", 7.5F),
+                        Font = lblFont,
                         ForeColor = Color.Gray
                     };
-                    Controls.Add(l);
+                    bitHost.Controls.Add(l);
                 }
             }
-            y += 4 * bpitch + 4;
+            Controls.Add(bitHost);
 
             UpdateUi();
         }
@@ -653,6 +696,26 @@ namespace SerialAssist
                 case "neg": return "±";
             }
             return id;
+        }
+
+        // 记忆功能：单槽存储，按当前位宽截断
+        private void MemOp(string op)
+        {
+            ulong mask = _c.Mask;
+            switch (op)
+            {
+                case "mc": _mem = 0; break;
+                case "mr":
+                    if (_c.Error != null) _c.ClearAll();
+                    _c.Value = _mem & mask;
+                    _c.Typing = false;
+                    break;
+                case "ms": _mem = _c.Value & mask; break;
+                case "m+": _mem = (_mem + _c.Value) & mask; break;
+                case "m-": _mem = (_mem - _c.Value) & mask; break;
+            }
+            UpdateUi();
+            Focus();
         }
 
         private void Press(string id)
@@ -760,6 +823,9 @@ namespace SerialAssist
             }
 
             _btnClear.Text = (_c.Value == 0) ? "C" : "CE";
+
+            _lblMem.Text = _c.FormatIn(_mem & _c.Mask, _c.Radix);
+            _lblMem.ForeColor = (_mem & _c.Mask) != 0 ? Color.FromArgb(0, 90, 158) : Color.Gray;
 
             for (int i = 0; i < ShiftVals.Length; i++)
             {
