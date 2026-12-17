@@ -395,7 +395,7 @@ namespace SerialAssist
     //   → 5 列 × 6 行键盘（左列 A-F，右列运算符，"=" 跨 3 列）
     //   → [底部停靠] 分隔线 + 64 位位图。
     // 位图钉在面板最下面，位按钮无边框，组号标在它对应的那一位的正下方。
-    // 键盘按钮高度随面板伸缩（限制在合理范围内），整个键盘块在剩余空间里垂直居中。
+    // 键盘按钮高度随面板伸缩（限制在合理范围内），键盘和上面各区块之间的间距统一。
     public class CalcPanel : Panel
     {
         private const int InnerX = 8;
@@ -405,6 +405,8 @@ namespace SerialAssist
         private const int KeyMinH = 26;
         private const int KeyMaxH = 42;
         private const int KeyInsetX = 0;    // 键盘和上下各区块左右对齐，不再单独内缩
+        // 各区块之间的纵向间距：四进制行 → 位宽按钮 → 位运算/移位下拉 → 数字键盘，全部一样
+        private const int BlockGap = 8;
 
         private static readonly string[] RadixNames = { "HEX", "DEC", "OCT", "BIN" };
         private static readonly int[] RadixVals = { 16, 10, 8, 2 };
@@ -574,7 +576,7 @@ namespace SerialAssist
                 host.Controls.Add(row);
                 y += rowH;
             }
-            y += 10;
+            y += BlockGap;
 
             int rowBtnW = (InnerW - 3 * 2) / 4;
 
@@ -599,7 +601,7 @@ namespace SerialAssist
                 _widthBtn[i] = b;
                 host.Controls.Add(b);
             }
-            y += 38;
+            y += 30 + BlockGap;
 
             // 位运算 / 移位：原版是两个带 Flyout 的按钮，这里做成下拉菜单
             int halfW = (InnerW - 4) / 2;
@@ -628,9 +630,9 @@ namespace SerialAssist
             };
             host.Controls.Add(_btnBitwise);
             host.Controls.Add(_btnShift);
-            y += 38;
+            y += 30;                 // 顶部区块正好停在位运算行的下边缘，间距由键盘块自己补
 
-            return y + 2;
+            return y;
         }
 
         // ---- 复制 / 粘贴：主显示和四进制行都有右键菜单 ----
@@ -742,19 +744,19 @@ namespace SerialAssist
             }
         }
 
-        // 键盘按剩余高度伸缩（限制在合理范围内），并在剩余空间里垂直、水平居中
+        // 键盘按剩余高度伸缩（限制在合理范围内）；上边缘和上面各区块保持同样的间距，
+        // 多出来的空间留在键盘和位图之间
         private void LayoutKeys()
         {
             int avail = _keyHost.ClientSize.Height;
-            int kh = (avail - 5 * KeyGap) / 6;
+            int kh = (avail - BlockGap - 5 * KeyGap) / 6;
             if (kh < KeyMinH) kh = KeyMinH;
             if (kh > KeyMaxH) kh = KeyMaxH;
             int blockW = InnerW - 2 * KeyInsetX;
             int kw = (blockW - 4 * KeyGap) / 5;
             int rem = blockW - 4 * KeyGap - 5 * kw;   // 余数给最后一列，保证左右严格对称
             int x0 = InnerX + KeyInsetX;
-            int total = 6 * kh + 5 * KeyGap;
-            int y0 = Math.Max(0, (avail - total) / 2);
+            int y0 = BlockGap;                        // 和位宽行 / 位运算行之间的间距一致
             for (int r = 0; r < 6; r++)
             {
                 for (int c = 0; c < 5; c++)

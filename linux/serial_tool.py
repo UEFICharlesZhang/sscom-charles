@@ -802,7 +802,7 @@ class CalcFrame(tk.Frame):
       → 5 列 × 6 行键盘（左列 A-F，右列运算符，"=" 跨 3 列）
       → [底部停靠] 分隔线 + 64 位位图。
     位图钉在面板最下面，位按钮无边框，组号标在它对应的那一位的正下方。
-    键盘块在顶部区块和位图之间的剩余空间里垂直居中。
+    各区块之间的纵向间距统一（BLOCK_GAP），键盘上边缘也和上面各区块一样。
     """
 
     RADIX_NAMES = ("HEX", "DEC", "OCT", "BIN")
@@ -828,6 +828,7 @@ class CalcFrame(tk.Frame):
     )
 
     PAD = 6            # 面板左右内边距
+    BLOCK_GAP = 8      # 各区块之间的纵向间距：四进制行 → 位宽 → 位运算/移位 → 键盘
     VAL_W = 280        # 四进制数值区固定宽度：BIN 每行 32 位要能完整放下
     ROW_H = 20
     BIT_GAP = 8        # 位图里每 4 位一组的间隔
@@ -914,7 +915,8 @@ class CalcFrame(tk.Frame):
             two = (i == 3)
             row_h = self.ROW_H * 2 if two else self.ROW_H
             row = tk.Frame(f)
-            row.pack(fill="x", pady=1)
+            # 行与行之间留 1 px，最后一行下面不留：和位宽行之间的间距由 BLOCK_GAP 统一给
+            row.pack(fill="x", pady=(0, 1) if i < 3 else 0)
             bar = tk.Frame(row, width=3, height=row_h - 2, bg=CALC_ACCENT)
             bar.pack(side="left", padx=(0, 4))
             nm = tk.Label(row, text=self.RADIX_NAMES[i], width=4, anchor="w",
@@ -942,7 +944,7 @@ class CalcFrame(tk.Frame):
 
         # 位宽：点击切换（和原版的 ProgWordSizeButton 一样）
         f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(8, 0))
+        f.pack(fill="x", padx=pad, pady=(self.BLOCK_GAP, 0))
         for i in range(4):
             b = tk.Button(f, text=self.WIDTH_NAMES[i], font=self.font_lbl, relief="flat",
                           bd=1, takefocus=0, command=lambda idx=i: self._pick_width(idx))
@@ -953,7 +955,7 @@ class CalcFrame(tk.Frame):
 
         # 位运算 / 移位：原版是两个带 Flyout 的按钮，这里做成下拉菜单
         f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(6, 0))
+        f.pack(fill="x", padx=pad, pady=(self.BLOCK_GAP, 0))
 
         self.btn_bitwise = tk.Menubutton(f, text="位运算 ▼", font=self.font_lbl,
                                          relief="flat", bd=1, indicatoron=False,
@@ -974,12 +976,11 @@ class CalcFrame(tk.Frame):
         self.btn_shift.configure(menu=m)
         self.btn_shift.pack(side="left", fill="x", expand=True, padx=(1, 0))
 
-        # 键盘：5 列 × 6 行，在剩余空间里垂直居中
+        # 键盘：5 列 × 6 行，上边缘和上面各区块间距一致，多余空间留在键盘和位图之间
         mid = tk.Frame(self)
-        mid.pack(fill="both", expand=True, padx=pad, pady=(8, 0))
+        mid.pack(fill="both", expand=True, padx=pad, pady=(self.BLOCK_GAP - 1, 0))
         mid.columnconfigure(0, weight=1)
-        mid.rowconfigure(0, weight=1)
-        mid.rowconfigure(2, weight=1)
+        mid.rowconfigure(2, weight=1)          # 第 0 行高度为 0，键盘贴在上边缘
         f = tk.Frame(mid)
         f.grid(row=1, column=0, sticky="we")   # 和上下各区块左右对齐
         for c in range(5):
