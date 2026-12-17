@@ -51,7 +51,10 @@ except ImportError:
     raise SystemExit(1)
 
 
-APP_TITLE = "Charles Serial Tool"
+# 标题里带版本号，方便同时开多个窗口时区分；发版时记得同步改这里。
+# 标题由窗口管理器绘制，必须保持纯 ASCII（缺中文字体的环境会显示成方块）
+APP_VERSION = "1.1.4"
+APP_TITLE = "Charles Serial Tool v" + APP_VERSION
 
 # 弹窗标题同样由窗口管理器绘制（不共享本进程的 fontconfig），统一用纯 ASCII
 DLG_NOTICE = "Notice"

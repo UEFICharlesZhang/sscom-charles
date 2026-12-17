@@ -11,6 +11,9 @@ namespace SerialAssist
 {
     public class MainForm : Form
     {
+        // 标题里带版本号，方便同时开多个窗口时区分；发版时记得同步改这里
+        public const string APP_VERSION = "1.1.4";
+
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
@@ -118,7 +121,7 @@ namespace SerialAssist
 
         private void BuildUi()
         {
-            Text = "Charles 的串口调试小助手";
+            Text = "Charles 的串口调试小助手 v" + APP_VERSION;
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Microsoft YaHei UI", 9F);
 
