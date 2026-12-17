@@ -831,7 +831,7 @@ class CalcFrame(tk.Frame):
     VAL_W = 310        # 四进制数值区固定宽度：64 位二进制要能完整放下
     ROW_H = 20
     BIT_GAP = 8        # 位图里每 4 位一组的间隔
-    KEY_H = 46         # 键盘按钮高度
+    KEY_H = 40         # 键盘按钮高度
 
     def __init__(self, master, mono_family, ui_family):
         tk.Frame.__init__(self, master)          # 不带外框
@@ -968,7 +968,7 @@ class CalcFrame(tk.Frame):
         mid.rowconfigure(0, weight=1)
         mid.rowconfigure(2, weight=1)
         f = tk.Frame(mid)
-        f.grid(row=1, column=0, sticky="we")
+        f.grid(row=1, column=0, sticky="we", padx=12)   # 左右各收一点，整体水平居中
         for c in range(5):
             f.columnconfigure(c, weight=1)
         for r in range(6):

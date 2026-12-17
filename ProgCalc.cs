@@ -402,8 +402,9 @@ namespace SerialAssist
         private const int InnerW = 380;
         private const int ValX = 46;          // 四进制数值起点（HEX 标签右边）
         private const int KeyGap = 4;
-        private const int KeyMinH = 30;
-        private const int KeyMaxH = 52;
+        private const int KeyMinH = 26;
+        private const int KeyMaxH = 42;
+        private const int KeyInsetX = 14;   // 键盘块左右各收一点，整体水平居中
 
         private static readonly string[] RadixNames = { "HEX", "DEC", "OCT", "BIN" };
         private static readonly int[] RadixVals = { 16, 10, 8, 2 };
@@ -738,14 +739,16 @@ namespace SerialAssist
             }
         }
 
-        // 键盘按剩余高度伸缩，并在剩余空间里垂直居中
+        // 键盘按剩余高度伸缩（限制在合理范围内），并在剩余空间里垂直、水平居中
         private void LayoutKeys()
         {
             int avail = _keyHost.ClientSize.Height;
             int kh = (avail - 5 * KeyGap) / 6;
             if (kh < KeyMinH) kh = KeyMinH;
             if (kh > KeyMaxH) kh = KeyMaxH;
-            int kw = (InnerW - 4 * KeyGap) / 5;
+            int blockW = InnerW - 2 * KeyInsetX;
+            int kw = (blockW - 4 * KeyGap) / 5;
+            int x0 = InnerX + KeyInsetX + (blockW - (5 * kw + 4 * KeyGap)) / 2;
             int total = 6 * kh + 5 * KeyGap;
             int y0 = Math.Max(0, (avail - total) / 2);
             for (int r = 0; r < 6; r++)
@@ -755,7 +758,7 @@ namespace SerialAssist
                     Button b = _keyBtn[r, c];
                     if (b == null) continue;
                     int span = (r == 5 && c == 2) ? 3 : 1;
-                    b.SetBounds(InnerX + c * (kw + KeyGap), y0 + r * (kh + KeyGap),
+                    b.SetBounds(x0 + c * (kw + KeyGap), y0 + r * (kh + KeyGap),
                                 span * kw + (span - 1) * KeyGap, kh);
                 }
             }
