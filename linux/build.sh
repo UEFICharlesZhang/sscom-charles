@@ -4,7 +4,7 @@
 # 用法：
 #   ./build.sh
 # 产物：
-#   dist/serial-tool      （约 31 MB，glibc >= 2.14，CentOS 7 / Ubuntu 16.04 及以上可直接运行）
+#   dist/serial-tool      （约 46 MB，glibc >= 2.14，CentOS 7 / Ubuntu 16.04 及以上可直接运行）
 #
 # 为什么要用 python-build-standalone：
 #   用发行版自带的 Python 打包会把二进制绑死到构建机的 glibc（例如 Debian 13 = 2.41），
@@ -45,6 +45,19 @@ fi
 # OFL 要求随字体分发时附带许可文本
 if [ ! -f "$FONT_DIR/LICENSE-OFL.txt" ]; then
   curl -L --fail -o "$FONT_DIR/LICENSE-OFL.txt" "$FONT_URL/Sans/LICENSE" || true
+fi
+
+# 2b. emoji 兜底字体：Noto Emoji（单色，可变字重，SIL OFL 1.1，约 2 MB）
+#     只有目标机器一个 emoji 字体都没装时才会被选中（系统彩色版优先），保证不出现方块；
+#     不内置彩色版是因为 Noto Color Emoji 有 25 MB，单文件会从 44 MB 涨到 69 MB
+EMOJI_FILE="$FONT_DIR/NotoEmoji-wght.ttf"
+EMOJI_URL="https://github.com/google/fonts/raw/main/ofl/notoemoji"
+if [ ! -f "$EMOJI_FILE" ]; then
+  echo "==> 下载 Noto Emoji"
+  curl -L --fail -o "$EMOJI_FILE" "$EMOJI_URL/NotoEmoji%5Bwght%5D.ttf"
+fi
+if [ ! -f "$FONT_DIR/LICENSE-OFL-emoji.txt" ]; then
+  curl -L --fail -o "$FONT_DIR/LICENSE-OFL-emoji.txt" "$EMOJI_URL/OFL.txt" || true
 fi
 
 # 3. PyInstaller

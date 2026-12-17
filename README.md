@@ -172,9 +172,13 @@ emoji 同样单独配字体（终端字体里没有 emoji 字形，走系统回�
 | 平台 | emoji 字体 | 字号 |
 |------|-----------|------|
 | Windows | Segoe UI Emoji（找不到就 Segoe UI Symbol / Noto Color Emoji） | 在候选半磅字号里挑步进最接近 2 格的（这台机器是 `\fs16` = 8pt，15.83px） |
-| Linux | 运行时探测 Noto Color Emoji / Segoe UI Emoji / Twitter Color Emoji / Apple Color Emoji / Noto Emoji / Symbola（**不内置**，体积不变） | 在 6–48 px 里挑 `measure("😀")` 最接近 2 格的 |
+| Linux | 优先用系统的彩色 emoji（Noto Color Emoji / Segoe UI Emoji / Twitter Color Emoji / Apple Color Emoji）；系统一个都没有时用**内置的 Noto Emoji**（单色，约 2 MB） | 在 6–48 px 里挑 `measure("😀")` 最接近 2 格的 |
 
-找不到符号字体时退回系统回退：能显示，但列会错位。
+为什么只内置单色版：Noto Color Emoji 是 25 MB 的位图字体，内置后单文件会从 44 MB 涨到 69 MB；
+Noto Emoji 只有 2 MB，而且系统装了彩色字体时不会被选中（候选顺序里排在最后）。
+两者都是 SIL OFL 1.1，许可文本随字体一起打包。
+
+找不到任何符号字体时退回系统回退：能显示，但列会错位。
 
 已知限制：接收区禁用了输入法，中文请用粘贴发送；ZWJ 组合序列（👨‍👩‍👧）按码点逐个建模，不保证连字。
 
