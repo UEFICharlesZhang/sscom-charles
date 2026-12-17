@@ -441,9 +441,10 @@ namespace SerialAssist
             {
                 var t = new System.Threading.Thread(() =>
                 {
+                    Renci.SshNet.SshClient client = null;
                     try
                     {
-                        var client = new Renci.SshNet.SshClient(
+                        client = new Renci.SshNet.SshClient(
                             new Renci.SshNet.PasswordConnectionInfo(host, portNum, user, pass));
                         _sshClient = client;
                         _decoder = Encoding.UTF8.GetDecoder();
@@ -464,6 +465,7 @@ namespace SerialAssist
                     }
                     catch (Exception ex)
                     {
+                        try { if (client != null) client.Dispose(); } catch { }
                         _sshClient = null;
                         _sshShell = null;
                         BeginInvoke((Action)(() =>
@@ -518,6 +520,7 @@ namespace SerialAssist
                 ReadSshStream(_sshProc.StandardOutput.BaseStream);
                 ReadSshStream(_sshProc.StandardError.BaseStream);
                 btnSsh.Text = "断开 SSH";
+                btnSsh.Enabled = true;
                 lblStatus.Text = "SSH: " + dest;
                 lblStatus.ForeColor = Color.Green;
             }
@@ -714,6 +717,7 @@ namespace SerialAssist
                 _sshClient = null;
             }
             btnSsh.Text = "连接 SSH";
+            btnSsh.Enabled = true;
             lblStatus.Text = msg;
             lblStatus.ForeColor = Color.Gray;
         }
