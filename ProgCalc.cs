@@ -390,12 +390,13 @@ namespace SerialAssist
 
     // 程序员计算器面板（参考 Windows 计算器的程序员页布局）。
     // 结构（自上而下）：
-    //   算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → QWORD/DWORD/WORD/BYTE（点击切换）
+    //   算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 分隔线
+    //   → [操作区，垂直居中] QWORD/DWORD/WORD/BYTE（点击切换）
     //   → 「位运算 ▼」「移位 ▼」两个下拉（原版是带 Flyout 的 OperatorPanelButton）
     //   → 5 列 × 6 行键盘（左列 A-F，右列运算符，"=" 跨 3 列）
     //   → [底部停靠] 分隔线 + 64 位位图。
     // 位图钉在面板最下面，位按钮无边框，组号标在它对应的那一位的正下方。
-    // 键盘按钮高度随面板伸缩（限制在合理范围内），键盘和上面各区块之间的间距统一。
+    // 操作区三栏之间的间距统一（BlockGap），键盘按钮高度随剩余空间伸缩（限制在合理范围内）。
     public class CalcPanel : Panel
     {
         private const int InnerX = 8;
@@ -464,8 +465,8 @@ namespace SerialAssist
             top.Height = BuildTop(top);
 
             _keyHost = new Panel { Dock = DockStyle.Fill, BackColor = _bg };
-            BuildKeys();
-            _keyHost.SizeChanged += delegate(object s, EventArgs e) { LayoutKeys(); };
+            BuildGroup();
+            _keyHost.SizeChanged += delegate(object s, EventArgs e) { LayoutGroup(); };
 
             Panel bitHost = new Panel { Dock = DockStyle.Bottom, BackColor = _bg };
             bitHost.Height = BuildBits(bitHost);
@@ -476,10 +477,10 @@ namespace SerialAssist
             Controls.Add(bitHost);
 
             UpdateUi();
-            LayoutKeys();
+            LayoutGroup();
         }
 
-        // ---- 顶部：算式 / 主显示 / 四进制 / 位宽 / 两个下拉 ----
+        // ---- 顶部：算式 / 主显示 / 四进制 + 一条分隔线 ----
         private int BuildTop(Panel host)
         {
             int y = 8;
@@ -578,8 +579,22 @@ namespace SerialAssist
             }
             y += BlockGap;
 
-            int rowBtnW = (InnerW - 3 * 2) / 4;
+            // 四进制下面一条分隔线：上面是显示区，下面是操作区（位宽 / 位运算 / 键盘）
+            Panel divider = new Panel
+            {
+                Location = new Point(InnerX, y),
+                Size = new Size(InnerW, 1),
+                BackColor = Color.FromArgb(180, 180, 180)
+            };
+            host.Controls.Add(divider);
+            y += 1;
 
+            return y;
+        }
+
+        // ---- 操作区：位宽按钮 + 位运算/移位下拉 + 键盘，三栏作为一个整体放在 _keyHost 里 ----
+        private void BuildGroup()
+        {
             // 位宽：点击切换（和原版的 ProgWordSizeButton 一样）
             for (int i = 0; i < 4; i++)
             {
@@ -587,9 +602,6 @@ namespace SerialAssist
                 Button b = new Button
                 {
                     Text = WidthNames[i],
-                    Location = new Point(InnerX + i * (rowBtnW + 2), y),
-                    // 最后一个按钮吃掉除不尽的余数，保证整行右边缘正好落在 InnerX + InnerW
-                    Size = new Size(i == 3 ? InnerW - 3 * (rowBtnW + 2) : rowBtnW, 30),
                     FlatStyle = FlatStyle.Flat
                 };
                 b.Click += delegate(object s, EventArgs e)
@@ -599,26 +611,12 @@ namespace SerialAssist
                     Focus();
                 };
                 _widthBtn[i] = b;
-                host.Controls.Add(b);
+                _keyHost.Controls.Add(b);
             }
-            y += 30 + BlockGap;
 
             // 位运算 / 移位：原版是两个带 Flyout 的按钮，这里做成下拉菜单
-            int halfW = (InnerW - 4) / 2;
-            _btnBitwise = new Button
-            {
-                Text = "位运算 ▼",
-                Location = new Point(InnerX, y),
-                Size = new Size(halfW, 30),
-                FlatStyle = FlatStyle.Flat
-            };
-            _btnShift = new Button
-            {
-                Text = "移位 ▼",
-                Location = new Point(InnerX + halfW + 4, y),
-                Size = new Size(InnerW - halfW - 4, 30),
-                FlatStyle = FlatStyle.Flat
-            };
+            _btnBitwise = new Button { Text = "位运算 ▼", FlatStyle = FlatStyle.Flat };
+            _btnShift = new Button { Text = "移位 ▼", FlatStyle = FlatStyle.Flat };
             BuildMenus();
             _btnBitwise.Click += delegate(object s, EventArgs e)
             {
@@ -628,11 +626,10 @@ namespace SerialAssist
             {
                 _menuShift.Show(_btnShift, new Point(0, _btnShift.Height));
             };
-            host.Controls.Add(_btnBitwise);
-            host.Controls.Add(_btnShift);
-            y += 30;                 // 顶部区块正好停在位运算行的下边缘，间距由键盘块自己补
+            _keyHost.Controls.Add(_btnBitwise);
+            _keyHost.Controls.Add(_btnShift);
 
-            return y;
+            BuildKeys();
         }
 
         // ---- 复制 / 粘贴：主显示和四进制行都有右键菜单 ----
@@ -744,19 +741,39 @@ namespace SerialAssist
             }
         }
 
-        // 键盘按剩余高度伸缩（限制在合理范围内）；上边缘和上面各区块保持同样的间距，
-        // 多出来的空间留在键盘和位图之间
-        private void LayoutKeys()
+        // 操作区三栏（位宽 / 位运算 / 键盘）作为一个整体，在分隔线和位图之间的剩余空间里垂直居中；
+        // 三栏之间的间距都是 BlockGap，键盘按钮高度随剩余空间伸缩（限制在合理范围内）
+        private void LayoutGroup()
         {
+            const int rowH = 30;                       // 位宽行 / 位运算行的高度
             int avail = _keyHost.ClientSize.Height;
-            int kh = (avail - BlockGap - 5 * KeyGap) / 6;
+            int kh = (avail - 2 * BlockGap - 2 * rowH - 5 * KeyGap) / 6;
             if (kh < KeyMinH) kh = KeyMinH;
             if (kh > KeyMaxH) kh = KeyMaxH;
+            int keysH = 6 * kh + 5 * KeyGap;
+            int groupH = rowH + BlockGap + rowH + BlockGap + keysH;
+            int y0 = Math.Max(0, (avail - groupH) / 2);
+
+            // 位宽按钮行：最后一个按钮吃掉除不尽的余数，整行右边缘正好落在 InnerX + InnerW
+            int rowBtnW = (InnerW - 3 * 2) / 4;
+            for (int i = 0; i < 4; i++)
+            {
+                int w = (i == 3) ? InnerW - 3 * (rowBtnW + 2) : rowBtnW;
+                _widthBtn[i].SetBounds(InnerX + i * (rowBtnW + 2), y0, w, rowH);
+            }
+
+            // 位运算 / 移位下拉
+            int y1 = y0 + rowH + BlockGap;
+            int halfW = (InnerW - 4) / 2;
+            _btnBitwise.SetBounds(InnerX, y1, halfW, rowH);
+            _btnShift.SetBounds(InnerX + halfW + 4, y1, InnerW - halfW - 4, rowH);
+
+            // 键盘
+            int y2 = y1 + rowH + BlockGap;
             int blockW = InnerW - 2 * KeyInsetX;
             int kw = (blockW - 4 * KeyGap) / 5;
             int rem = blockW - 4 * KeyGap - 5 * kw;   // 余数给最后一列，保证左右严格对称
             int x0 = InnerX + KeyInsetX;
-            int y0 = BlockGap;                        // 和位宽行 / 位运算行之间的间距一致
             for (int r = 0; r < 6; r++)
             {
                 for (int c = 0; c < 5; c++)
@@ -766,7 +783,7 @@ namespace SerialAssist
                     int span = (r == 5 && c == 2) ? 3 : 1;
                     int w = span * kw + (span - 1) * KeyGap;
                     if (c + span == 5) w += rem;
-                    b.SetBounds(x0 + c * (kw + KeyGap), y0 + r * (kh + KeyGap), w, kh);
+                    b.SetBounds(x0 + c * (kw + KeyGap), y2 + r * (kh + KeyGap), w, kh);
                 }
             }
         }

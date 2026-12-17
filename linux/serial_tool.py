@@ -942,9 +942,22 @@ class CalcFrame(tk.Frame):
             self._radix_nm.append(nm)
             self._radix_val.append(val)
 
+        # 四进制下面一条分隔线：上面是显示区，下面是操作区（位宽 / 位运算 / 键盘）
+        tk.Frame(self, height=1, bg=CALC_DIVIDER).pack(fill="x", padx=pad,
+                                                       pady=(self.BLOCK_GAP, 0))
+
+        # 操作区三栏（位宽 / 位运算 / 键盘）作为一个整体，在分隔线和位图之间垂直居中
+        grp = tk.Frame(self)
+        grp.pack(fill="both", expand=True, padx=pad, pady=(self.BLOCK_GAP, 0))
+        grp.columnconfigure(0, weight=1)
+        grp.rowconfigure(0, weight=1)
+        grp.rowconfigure(2, weight=1)
+        inner = tk.Frame(grp)
+        inner.grid(row=1, column=0, sticky="we")     # 上下留白相等 → 整体垂直居中
+
         # 位宽：点击切换（和原版的 ProgWordSizeButton 一样）
-        f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(self.BLOCK_GAP, 0))
+        f = tk.Frame(inner)
+        f.pack(fill="x")
         for i in range(4):
             b = tk.Button(f, text=self.WIDTH_NAMES[i], font=self.font_lbl, relief="flat",
                           bd=1, takefocus=0, command=lambda idx=i: self._pick_width(idx))
@@ -954,8 +967,8 @@ class CalcFrame(tk.Frame):
             self._width_btn.append(b)
 
         # 位运算 / 移位：原版是两个带 Flyout 的按钮，这里做成下拉菜单
-        f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(self.BLOCK_GAP, 0))
+        f = tk.Frame(inner)
+        f.pack(fill="x", pady=(self.BLOCK_GAP, 0))
 
         self.btn_bitwise = tk.Menubutton(f, text="位运算 ▼", font=self.font_lbl,
                                          relief="flat", bd=1, indicatoron=False,
@@ -976,13 +989,9 @@ class CalcFrame(tk.Frame):
         self.btn_shift.configure(menu=m)
         self.btn_shift.pack(side="left", fill="x", expand=True, padx=(1, 0))
 
-        # 键盘：5 列 × 6 行，上边缘和上面各区块间距一致，多余空间留在键盘和位图之间
-        mid = tk.Frame(self)
-        mid.pack(fill="both", expand=True, padx=pad, pady=(self.BLOCK_GAP - 1, 0))
-        mid.columnconfigure(0, weight=1)
-        mid.rowconfigure(2, weight=1)          # 第 0 行高度为 0，键盘贴在上边缘
-        f = tk.Frame(mid)
-        f.grid(row=1, column=0, sticky="we")   # 和上下各区块左右对齐
+        # 键盘：5 列 × 6 行，和上面两栏保持同样的间距（按钮自身有 1 px 网格内边距，要减掉）
+        f = tk.Frame(inner)
+        f.pack(fill="x", pady=(self.BLOCK_GAP - 1, 0))
         for c in range(5):
             f.columnconfigure(c, weight=1)
         for r in range(6):
