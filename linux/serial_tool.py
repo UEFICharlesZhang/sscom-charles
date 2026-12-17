@@ -100,6 +100,12 @@ MONO_FAMILIES = [
     "Noto Sans Mono CJK SC", "WenQuanYi Micro Hei Mono", "Source Han Mono SC",
     "Sarasa Mono SC", "DejaVu Sans Mono", "Monospace",
 ]
+# emoji 字体候选：终端字体里没有 emoji 字形，走 fontconfig 回退时宽度也不保证是 2 格，
+# 所以单独挑一个符号字体，字号按实测宽度换算（不内置，打包体积不变）
+EMOJI_FAMILIES = [
+    "Noto Color Emoji", "Segoe UI Emoji", "Twitter Color Emoji", "Apple Color Emoji",
+    "Noto Emoji", "Symbola",
+]
 
 _FONTCONFIG_TPL = """<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
@@ -528,6 +534,10 @@ class SerialTool(tk.Tk):
         self.font_mono_bold = tkfont.Font(family=self.mono_family, size=10, weight="bold")
         self.font_ui = tkfont.Font(family=self.ui_family, size=10)
 
+        # ---- emoji：单独一个字体，字号让它的步进正好等于 2 个终端单元格 ----
+        self.emoji_family = next((f for f in EMOJI_FAMILIES if f in fams), None)
+        self.font_emoji = self._make_emoji_font()
+
         # Tk 自带的命名字体（messagebox 正文用 TkCaptionFont、菜单/下拉列表用 TkDefaultFont 等）
         # 默认指向系统字体，系统没有中文字体时弹窗正文又会变方块，这里统一改成本进程选中的字体
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
@@ -553,8 +563,9 @@ class SerialTool(tk.Tk):
                              "请使用打包版（内置 Noto Sans Mono CJK SC）\n")
 
         if os.environ.get("SERIALTOOL_DEBUG"):
-            sys.stderr.write("font: ui=%s mono=%s cjk_ok=%s\n" %
-                             (self.ui_family, self.mono_family, self.cjk_ok))
+            sys.stderr.write("font: ui=%s mono=%s cjk_ok=%s emoji=%s\n" %
+                             (self.ui_family, self.mono_family, self.cjk_ok,
+                              self.emoji_family))
 
         try:
             style = ttk.Style(self)
@@ -1245,7 +1256,38 @@ class SerialTool(tk.Tk):
             return
         self.term.HandleAnsi(seq)
 
-    def _tag_for(self, a):
+    def _make_emoji_font(self):
+        """挑一个像素字号，让 emoji 的步进尽量接近 2 个终端单元格。"""
+        if not self.emoji_family:
+            return None
+        try:
+            target = 2 * self.font_mono.measure("M")
+            best = None
+            for px in range(6, 49):
+                f = tkfont.Font(family=self.emoji_family, size=-px)
+                try:
+                    w = f.measure("\U0001F600")
+                except tk.TclError:
+                    continue
+                err = abs(w - target)
+                if best is None or err < best[0]:
+                    best = (err, f)
+            return best[1] if best else None
+        except tk.TclError:
+            return None
+
+    @staticmethod
+    def _is_emoji_cell(text):
+        if not text:
+            return False
+        cp = ord(text[0])
+        if 0xD800 <= cp <= 0xDBFF and len(text) > 1:
+            lo = ord(text[1])
+            if 0xDC00 <= lo <= 0xDFFF:
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+        return 0x1F000 <= cp <= 0x1FAFF
+
+    def _tag_for(self, a, emoji=False):
         fg = a & 0x0F
         bg = (a >> 4) & 0x0F
         bold = bool(a & TermScreen.BOLD)
@@ -1255,14 +1297,16 @@ class SerialTool(tk.Tk):
             fg, bg = bg, fg
             if bg == 0:
                 bg = 8
-        name = "t%d_%d_%d" % (fg, bg, 1 if bold else 0)
+        name = "t%d_%d_%d%s" % (fg, bg, 1 if bold else 0, "_e" if emoji else "")
         if name not in self._tags:
             kw = {}
             if fg > 0:
                 kw["foreground"] = PAL[min(fg, 16)]
             if bg > 0:
                 kw["background"] = PAL[min(bg, 16)]
-            if bold:
+            if emoji and self.font_emoji is not None:
+                kw["font"] = self.font_emoji
+            elif bold:
                 kw["font"] = self.font_mono_bold
             self.txt.tag_configure(name, **kw)
             self._tags.add(name)
@@ -1287,10 +1331,12 @@ class SerialTool(tk.Tk):
             n = len(row)
             while i < n:
                 a = row[i][1]
+                e = self._is_emoji_cell(row[i][0])
                 j = i
-                while j < n and row[j][1] == a:
+                while j < n and row[j][1] == a and self._is_emoji_cell(row[j][0]) == e:
                     j += 1
-                txt.insert("end", "".join(c for c, _ in row[i:j] if c), (self._tag_for(a),))
+                txt.insert("end", "".join(c for c, _ in row[i:j] if c),
+                           (self._tag_for(a, e),))
                 i = j
         txt.see("end")
 

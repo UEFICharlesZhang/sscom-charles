@@ -1439,6 +1439,61 @@ namespace SerialAssist
         public static readonly int AsciiFs = (int)Math.Round(AsciiSizePt * 2f);
         public static readonly int CjkFs = ComputeCjkFs();
 
+        // emoji 单独用符号字体：系统回退字体的步进不是 2 个 ASCII 格（实测 12.7px vs 15.4px），
+        // 一行多个 emoji 后面就会左漂，所以同样按实测宽度换算字号
+        public static readonly string EmojiFontName = PickEmojiFont();
+        public static readonly int EmojiFs = ComputeEmojiFs();
+
+        private static string PickEmojiFont()
+        {
+            string[] want = { "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji" };
+            try
+            {
+                using (var f = new System.Drawing.Text.InstalledFontCollection())
+                {
+                    var have = new System.Collections.Generic.List<string>();
+                    foreach (var fam in f.Families) have.Add(fam.Name);
+                    foreach (var w in want) if (have.Contains(w)) return w;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool IsEmojiText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            int cp;
+            if (s.Length >= 2 && char.IsHighSurrogate(s[0]) && char.IsLowSurrogate(s[1]))
+                cp = char.ConvertToUtf32(s[0], s[1]);
+            else cp = s[0];
+            return cp >= 0x1F000 && cp <= 0x1FAFF;
+        }
+
+        private static int ComputeEmojiFs()
+        {
+            if (EmojiFontName == null) return AsciiFs;
+            try
+            {
+                string sample = "";
+                for (int i = 0; i < 10; i++) sample += "\U0001F600";
+                float a = MeasureAdvance(AsciiFontName, AsciiSizePt, "MMMMMMMMMM") / 10f;
+                float e = MeasureAdvance(EmojiFontName, AsciiSizePt, sample) / 10f;
+                if (a <= 0f || e <= 0f) return AsciiFs;
+                float target = 2f * a;
+                int guess = (int)Math.Round(AsciiSizePt * target / e * 2f);
+                int best = AsciiFs; float bestErr = float.MaxValue;
+                for (int fs = Math.Max(4, guess - 3); fs <= guess + 3; fs++)
+                {
+                    float adv = MeasureAdvance(EmojiFontName, fs / 2f, sample) / 10f;
+                    float err = Math.Abs(adv - target);
+                    if (err < bestErr) { bestErr = err; best = fs; }
+                }
+                return best;
+            }
+            catch { return AsciiFs; }
+        }
+
         private static string PickCjkFont()
         {
             // 顺序：先等宽中文字体，再覆盖简体字最全的，最后才是日韩字体（缺字会回退）
@@ -1772,6 +1827,7 @@ namespace SerialAssist
             var sb = new StringBuilder();
             sb.Append(@"{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern\fcharset0 " + AsciiFontName + @";}");
             if (CjkFontName != null) sb.Append(@"{\f1\fnil\fcharset134 " + CjkFontName + @";}");
+            if (EmojiFontName != null) sb.Append(@"{\f2\fnil\fcharset0 " + EmojiFontName + @";}");
             sb.Append("}{\\colortbl ;");
             for (int i = 0; i < 16; i++)
                 sb.Append("\\red" + ((RtfColors[i] >> 16) & 0xFF) + "\\green" + ((RtfColors[i] >> 8) & 0xFF) + "\\blue" + (RtfColors[i] & 0xFF) + ";");
@@ -1803,8 +1859,9 @@ namespace SerialAssist
                     {
                         if (row[k].S == "") continue;      // 双宽字符的占位格
                         bool wide = TextWidth(row[k].S) == 2;
-                        int f = (wide && CjkFontName != null) ? 1 : 0;
-                        int fs = f == 1 ? CjkFs : AsciiFs;
+                        int f = 0, fs = AsciiFs;
+                        if (EmojiFontName != null && IsEmojiText(row[k].S)) { f = 2; fs = EmojiFs; }
+                        else if (wide && CjkFontName != null) { f = 1; fs = CjkFs; }
                         if (f != curF || fs != curFs)
                         {
                             sb.Append("\\f" + f + "\\fs" + fs + " ");
