@@ -1,4 +1,17 @@
-## 发布内容
+## 本次更新（v1.1.3）
+
+1. **终端真正支持中文**：按东亚宽度建模——汉字 / 全角 / emoji 占 2 格，组合字符与零宽字符不占列，
+   覆盖、退格、EL/ED 擦除跨双宽字符时整格处理，不会出现"半个汉字"
+2. **渲染对齐**：Windows 用 Consolas + 中文字体，字号按**实测宽度**换算成"1 个全角 = 2 个半角格"；
+   Linux 用带 CJK 的等宽字体（内置 Noto Sans Mono CJK SC，半角:全角正好 1:2）
+3. **emoji 单独配字体**：Windows 用 Segoe UI Emoji；Linux 优先系统的彩色 emoji，
+   系统一个都没有时用内置的单色 Noto Emoji（约 2 MB），字号同样按实测宽度换算
+4. **修复 SSH 输入中文乱码**：Windows 版往 ssh 的 stdin 写数据时显式用 UTF-8
+   （原来用系统编码，中文 Windows 上是 GBK/936，发到 UTF-8 服务器上就是乱码）
+5. **修复光标定位**：CUP / CUU / CUD 的行号改为相对**屏幕窗口**（最后 50 行），`[2J` 只清屏幕、
+   保留回滚区；补上 CHA(`G`) / VPA(`d`) / HVP(`f`)
+
+## 完整功能
 
 1. 串口可以工作
 2. SSH 可以工作，支持硬件密钥（sk-）、ProxyJump、`~/.ssh/config` 别名
@@ -12,7 +25,7 @@
 | 平台 | 文件 | 说明 |
 |------|------|------|
 | Windows | `CharlesTool-<版本号>.exe` | 单文件，约 850 KB，无需安装 .NET SDK（Windows 10/11 自带 .NET Framework 4.x），可任意改名 |
-| Linux | `serial-tool-<版本号>-linux-x86_64` | 单文件，约 44 MB，**不需要装 Python**，glibc >= 2.14（CentOS 7 / Ubuntu 16.04 及以上） |
+| Linux | `serial-tool-<版本号>-linux-x86_64` | 单文件，约 45 MB，**不需要装 Python**，glibc >= 2.14（CentOS 7 / Ubuntu 16.04 及以上） |
 
 ### Linux 用法
 
@@ -23,7 +36,8 @@ chmod +x serial-tool-*-linux-x86_64
 
 - 需要图形环境（`$DISPLAY` 或 `$WAYLAND_DISPLAY`）
 - 串口需要用户属于 `dialout` 组：`sudo usermod -aG dialout $USER`（重新登录生效）
-- 内置思源黑体等宽版（Noto Sans Mono CJK SC，SIL OFL 1.1），系统没有中文字体也不会出现方块
+- 内置思源黑体等宽版（Noto Sans Mono CJK SC，SIL OFL 1.1），系统没有中文字体也不会出现方块；
+  另内置单色 Noto Emoji（约 2 MB）作为 emoji 兜底，系统装了彩色 emoji 字体时不会被选中
 - 首次运行会把字体安装到 `~/.local/share/serial-tool/fonts` 并写用户级 fontconfig 配置；
   设 `SERIALTOOL_NO_FONT_INSTALL=1` 可跳过，删除该目录与
   `~/.config/fontconfig/conf.d/50-serial-tool.conf` 即可撤销
@@ -32,7 +46,7 @@ chmod +x serial-tool-*-linux-x86_64
 
 | 变量 | 作用 |
 |------|------|
-| `SERIALTOOL_DEBUG=1` | 打印实际选用的界面/终端字体 |
+| `SERIALTOOL_DEBUG=1` | 打印实际选用的界面/终端/emoji 字体 |
 | `SERIALTOOL_NO_FONT_INSTALL=1` | 不做内置字体的持久化安装 |
 
 ### 窗口标题与弹窗
@@ -46,4 +60,3 @@ chmod +x serial-tool-*-linux-x86_64
 - 弹窗正文与按钮：Tk 原生弹窗默认用 `TkCaptionFont` / `TkDefaultFont` 等系统字体，现统一改成
   进程内选中的中文字体（打包版即内置的 Noto Sans Mono CJK SC）
 - Tk 自带文案（文件选择框的 Open / Cancel / File name 等）强制 `msgcat` 语言为 `en`
-
