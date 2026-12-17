@@ -122,6 +122,45 @@ namespace SerialAssist
             Value = (Value / (ulong)Radix) & Mask;
         }
 
+        // ---------------------------------------------------------- 粘贴
+        // 把文本按指定进制解析成数值，替换当前输入。
+        // 非法字符、非十进制的正负号、超出当前位宽时**整体拒绝**，状态不变。
+        public bool Paste(string text, int radix)
+        {
+            if (text == null) return false;
+            bool okRadix = false;
+            foreach (int x in Radixes) if (x == radix) okRadix = true;
+            if (!okRadix) return false;
+
+            string s = text.Trim();
+            if (s.Length == 0) return false;
+            bool neg = false;
+            if (s[0] == '+' || s[0] == '-')
+            {
+                if (radix != 10) return false;      // 正负号只在十进制下有意义
+                neg = s[0] == '-';
+                s = s.Substring(1);
+            }
+            if (s.Length == 0) return false;
+
+            ulong m = Mask;
+            ulong v = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                int d = Digits.IndexOf(char.ToUpperInvariant(s[i]));
+                if (d < 0 || d >= radix) return false;
+                ulong ud = (ulong)d;
+                if (v > (m - ud) / (ulong)radix) return false;   // 溢出整体拒绝
+                v = v * (ulong)radix + ud;
+            }
+            if (neg) v = (0UL - v) & m;
+
+            if (Error != null) ClearAll();
+            Value = v & m;
+            Typing = false;
+            return true;
+        }
+
         // ---------------------------------------------------------- 运算
         public void SetOp(string op)
         {
@@ -387,7 +426,8 @@ namespace SerialAssist
         private readonly ToolStripMenuItem[] _shiftItem = new ToolStripMenuItem[4];
         private Button _btnClear, _btnClearEntry;
         private Button _btnBitwise, _btnShift;
-        private ContextMenuStrip _menuBitwise, _menuShift;
+        private ContextMenuStrip _menuBitwise, _menuShift, _menuCp;
+        private int _cpRadix;                      // 右键菜单当前针对的进制（-1 = 当前进制）
         private Panel _keyHost;
 
         public CalcPanel()
@@ -396,6 +436,8 @@ namespace SerialAssist
             TabStop = true;
             Font = new Font("Microsoft YaHei UI", 9F);
             _bg = BackColor;
+
+            BuildCopyPasteMenu();
 
             Panel top = new Panel { Dock = DockStyle.Top, BackColor = _bg };
             top.Height = BuildTop(top);
@@ -439,6 +481,8 @@ namespace SerialAssist
                 Font = new Font("Consolas", 16F, FontStyle.Bold)
             };
             host.Controls.Add(_lblDisp);
+            _lblDisp.ContextMenuStrip = _menuCp;
+            _lblDisp.Tag = -1;                     // -1 = 主显示，按当前进制
             y += 44;
 
             // 四进制显示（HEX / DEC / OCT / BIN），点哪行就按哪行输入
@@ -470,6 +514,12 @@ namespace SerialAssist
                     Font = valFont
                 };
                 row.Controls.AddRange(new Control[] { bar, nm, val });
+                // 右键：复制 / 粘贴这一行的进制
+                foreach (Control ctl in new Control[] { row, bar, nm, val })
+                {
+                    ctl.ContextMenuStrip = _menuCp;
+                    ctl.Tag = RadixVals[i];
+                }
                 EventHandler pick = delegate(object s, EventArgs e)
                 {
                     _c.SetRadix(RadixVals[idx]);
@@ -544,9 +594,55 @@ namespace SerialAssist
             return y + 2;
         }
 
-        private void BuildMenus()
+        // ---- 复制 / 粘贴：主显示和四进制行都有右键菜单 ----
+        private void BuildCopyPasteMenu()
         {
-            _menuBitwise = new ContextMenuStrip { ShowImageMargin = false, Font = Font };
+            _menuCp = new ContextMenuStrip { ShowImageMargin = false, Font = Font };
+            ToolStripMenuItem miCopy = new ToolStripMenuItem("复制");
+            miCopy.Click += delegate(object s, EventArgs e) { CopyText(_cpRadix); };
+            ToolStripMenuItem miPaste = new ToolStripMenuItem("粘贴");
+            miPaste.Click += delegate(object s, EventArgs e) { PasteText(_cpRadix); };
+            _menuCp.Items.Add(miCopy);
+            _menuCp.Items.Add(miPaste);
+            _menuCp.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e)
+            {
+                Control src = ((ContextMenuStrip)s).SourceControl;
+                int r = (src != null && src.Tag is int) ? (int)src.Tag : -1;
+                _cpRadix = (r < 0) ? _c.Radix : r;
+            };
+            _menuCp.Closed += delegate(object s, ToolStripDropDownClosedEventArgs e) { Focus(); };
+        }
+
+        // 复制指定进制下的数值（主显示用当前进制）
+        public void CopyText(int radix)
+        {
+            string t = _c.RadixText(radix);
+            if (string.IsNullOrEmpty(t)) return;
+            try { Clipboard.SetText(t); }
+            catch (Exception) { /* 剪贴板被别的程序占用时忽略 */ }
+        }
+
+        // 把剪贴板里的文本按指定进制粘贴进来；解析失败则什么都不做
+        public bool PasteText(int radix)
+        {
+            string t;
+            try
+            {
+                if (!Clipboard.ContainsText()) return false;
+                t = Clipboard.GetText();
+            }
+            catch (Exception) { return false; }
+            if (!_c.Paste(t, radix)) return false;
+            UpdateUi();
+            return true;
+        }
+
+        public void CopyCurrent() { CopyText(_c.Radix); }
+
+        public bool PasteCurrent() { return PasteText(_c.Radix); }
+
+        private void BuildMenus()
+        {            _menuBitwise = new ContextMenuStrip { ShowImageMargin = false, Font = Font };
             for (int i = 0; i < BitOps.Length; i++)
             {
                 string op = BitOps[i];

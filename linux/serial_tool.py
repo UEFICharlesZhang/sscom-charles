@@ -567,6 +567,45 @@ class ProgCalc(object):
             return
         self.value = (self.value // self.radix) & self.mask()
 
+    # ---------------------------------------------------------- 粘贴
+    def paste(self, text, radix):
+        """把文本按指定进制解析成数值，替换当前输入。
+
+        非法字符、非十进制的正负号、超出当前位宽时整体拒绝，状态不变。
+        """
+        if text is None or radix not in self.RADIXES:
+            return False
+        s = text.strip()
+        if not s:
+            return False
+        neg = False
+        if s[0] in "+-":
+            if radix != 10:            # 正负号只在十进制下有意义
+                return False
+            neg = s[0] == "-"
+            s = s[1:]
+        if not s:
+            return False
+
+        m = self.mask()
+        v = 0
+        for ch in s:
+            d = DIGITS.find(ch.upper())
+            if d < 0 or d >= radix:
+                return False
+            nv = v * radix + d
+            if nv > m:                 # 溢出整体拒绝
+                return False
+            v = nv
+        if neg:
+            v = (-v) & m
+
+        if self.error:
+            self.clear_all()
+        self.value = v & m
+        self.typing = False
+        return True
+
     # ---------------------------------------------------------- 运算
     def set_op(self, op):
         if self.error:
@@ -801,6 +840,8 @@ class CalcFrame(tk.Frame):
         self._btn_ce = None
         self.btn_bitwise = None
         self.btn_shift = None
+        self._cp_menu = None
+        self._cp_radix = 10
         self._build()
         self.refresh()
         self.bind("<KeyPress>", self._on_key)
@@ -827,10 +868,16 @@ class CalcFrame(tk.Frame):
         pad = self.PAD
         base = self.cget("bg")
 
+        # 复制 / 粘贴：主显示和四进制行都有右键菜单
+        self._cp_menu = tk.Menu(self, tearoff=0, font=self.font_lbl)
+        self._cp_menu.add_command(label="复制", command=self._cp_copy)
+        self._cp_menu.add_command(label="粘贴", command=self._cp_paste)
+
         self.lbl_expr = ttk.Label(self, anchor="e", foreground="gray", font=self.font_expr)
         self.lbl_expr.pack(fill="x", padx=pad, pady=(pad, 0))
         self.lbl_disp = ttk.Label(self, anchor="e", font=self.font_disp)
         self.lbl_disp.pack(fill="x", padx=pad, pady=(0, 4))
+        self.lbl_disp.bind("<Button-3>", lambda e: self._popup_cp(e, None))
 
         # 四进制显示：点哪行就按哪行输入
         # 数值区套一个固定宽度的盒子并关掉几何传播：再长的文本也不会把面板撑宽
@@ -852,6 +899,7 @@ class CalcFrame(tk.Frame):
             val.pack(fill="both", expand=True)
             for w in (row, bar, nm, box, val):
                 w.bind("<Button-1>", lambda e, idx=i: self._pick_radix(idx))
+                w.bind("<Button-3>", lambda e, r=self.RADIX_VALS[i]: self._popup_cp(e, r))
             self._radix_row.append(row)
             self._radix_bar.append(bar)
             self._radix_nm.append(nm)
@@ -958,6 +1006,51 @@ class CalcFrame(tk.Frame):
                          anchor="center", padx=0, pady=0).grid(
                     row=r * 2 + 1, column=1 + g * 5 + 3, sticky="we")
 
+    # ---------------------------------------------------------- 复制 / 粘贴
+    def _popup_cp(self, event, radix):
+        self._cp_radix = self.c.radix if radix is None else radix
+        try:
+            self._cp_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._cp_menu.grab_release()
+        return "break"
+
+    def _cp_copy(self):
+        self.copy_text(self._cp_radix)
+        self.focus_set()
+
+    def _cp_paste(self):
+        self.paste_text(self._cp_radix)
+        self.focus_set()
+
+    def copy_text(self, radix):
+        """复制指定进制下的数值（主显示用当前进制）。"""
+        t = self.c.radix_text(radix)
+        if not t:
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(t)
+        except tk.TclError:
+            pass
+
+    def paste_text(self, radix):
+        """把剪贴板里的文本按指定进制粘贴进来；解析失败则什么都不做。"""
+        try:
+            t = self.clipboard_get()
+        except tk.TclError:
+            return False
+        if not self.c.paste(t, radix):
+            return False
+        self.refresh()
+        return True
+
+    def copy_current(self):
+        self.copy_text(self.c.radix)
+
+    def paste_current(self):
+        return self.paste_text(self.c.radix)
+
     # ---------------------------------------------------------- 操作
     def _pick_radix(self, i):
         self.c.set_radix(self.RADIX_VALS[i])
@@ -1051,6 +1144,16 @@ class CalcFrame(tk.Frame):
                "asciitilde": "~", "less": "<", "greater": ">", "equal": "="}
 
     def _on_key(self, event):
+        # Ctrl+C / Ctrl+V：复制当前显示 / 按当前进制粘贴
+        if event.state & 0x4:
+            ks = event.keysym.lower()
+            if ks == "c":
+                self.copy_current()
+                return "break"
+            if ks == "v":
+                self.paste_current()
+                return "break"
+            return None
         if self.key(event.keysym):
             return "break"
         ch = event.char

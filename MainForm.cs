@@ -1161,7 +1161,13 @@ namespace SerialAssist
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             // 计算器有焦点时 Tab 正常切换焦点，不发给终端
-            if (CalcHasFocus()) return base.ProcessCmdKey(ref msg, keyData);
+            if (CalcHasFocus())
+            {
+                // Ctrl+C / Ctrl+V 归计算器（复制当前显示 / 按当前进制粘贴）
+                if (keyData == (Keys.Control | Keys.C)) { _calc.CopyCurrent(); return true; }
+                if (keyData == (Keys.Control | Keys.V)) { _calc.PasteCurrent(); return true; }
+                return base.ProcessCmdKey(ref msg, keyData);
+            }
 
             if (TerminalKeyActive())
             {
