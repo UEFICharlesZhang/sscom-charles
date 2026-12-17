@@ -828,10 +828,11 @@ class CalcFrame(tk.Frame):
     )
 
     PAD = 6            # 面板左右内边距
-    VAL_W = 310        # 四进制数值区固定宽度：64 位二进制要能完整放下
+    VAL_W = 280        # 四进制数值区固定宽度：BIN 每行 32 位要能完整放下
     ROW_H = 20
     BIT_GAP = 8        # 位图里每 4 位一组的间隔
     KEY_H = 40         # 键盘按钮高度
+    DISP_SIZES = (16, 14, 12, 11, 10, 9, 8, 7, 6)
 
     def __init__(self, master, mono_family, ui_family):
         tk.Frame.__init__(self, master)          # 不带外框
@@ -868,6 +869,16 @@ class CalcFrame(tk.Frame):
         for size in (11, 10, 9, 8, 7, 6):
             f = tkfont.Font(family=self.mono_family, size=size)
             if f.measure("0" * max_chars) <= avail:
+                return f
+        return f
+
+    def _fit_disp_font(self, text):
+        """主显示字号：默认 16，内容太长（比如 64 位二进制）时逐级缩小，保证不截断。"""
+        avail = self.VAL_W
+        f = self.font_disp
+        for size in self.DISP_SIZES:
+            f = tkfont.Font(family=self.mono_family, size=size, weight="bold")
+            if not text or f.measure(text) <= avail:
                 return f
         return f
 
@@ -1195,7 +1206,8 @@ class CalcFrame(tk.Frame):
         c = self.c
         base = self.cget("bg")
         self.lbl_expr.configure(text=c.expr)
-        self.lbl_disp.configure(text=c.display())
+        disp = c.display()
+        self.lbl_disp.configure(text=disp, font=self._fit_disp_font(disp))
 
         for i in range(4):
             sel = (c.radix == self.RADIX_VALS[i])

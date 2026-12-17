@@ -399,7 +399,7 @@ namespace SerialAssist
     public class CalcPanel : Panel
     {
         private const int InnerX = 8;
-        private const int InnerW = 380;
+        private const int InnerW = 312;      // 面板宽 = InnerW + 2 * InnerX = 328
         private const int ValX = 46;          // 四进制数值起点（HEX 标签右边）
         private const int KeyGap = 4;
         private const int KeyMinH = 26;
@@ -432,6 +432,8 @@ namespace SerialAssist
         private readonly ProgCalc _c = new ProgCalc();
         private readonly Color _bg;
         private Label _lblExpr, _lblDisp;
+        private Font _dispFont;
+        private static readonly float[] DispSizes = { 16F, 14F, 12F, 11F, 10F, 9F, 8F, 7F, 6.5F, 6F };
         private readonly Panel[] _radixRow = new Panel[4];
         private readonly Panel[] _radixBar = new Panel[4];
         private readonly Label[] _radixVal = new Label[4];
@@ -818,13 +820,14 @@ namespace SerialAssist
                 for (int g = 0; g < 4; g++)
                 {
                     // 组号标在它对应的那一位（该组最低位）的正下方，和 Windows 计算器一样
+                    // 标签比位按钮宽（2 倍），但中心仍对准那一位，避免两位数被截断
                     int lowBit = 60 - r * 16 - g * 4;
                     int bx = InnerX + bleft + g * (4 * bw + bgap) + 3 * bw;
                     Label l = new Label
                     {
                         Text = lowBit.ToString(),
-                        Location = new Point(bx, rowY + bh),
-                        Size = new Size(bw, blabel),
+                        Location = new Point(bx - bw / 2, rowY + bh),
+                        Size = new Size(2 * bw, blabel),
                         TextAlign = ContentAlignment.MiddleCenter,
                         Font = lblFont,
                         ForeColor = Color.Gray
@@ -836,6 +839,39 @@ namespace SerialAssist
         }
 
         public ProgCalc Engine { get { return _c; } }
+
+        // 主显示字号：默认 16pt，内容太长（比如 64 位二进制）时逐级缩小，保证不截断
+        private void FitDisplayFont(string text)
+        {
+            float size = DispSizes[DispSizes.Length - 1];
+            if (!string.IsNullOrEmpty(text))
+            {
+                using (Bitmap bmp = new Bitmap(1, 1))
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    foreach (float pt in DispSizes)
+                    {
+                        using (Font f = new Font("Consolas", pt, FontStyle.Bold))
+                        {
+                            if (g.MeasureString(text, f, PointF.Empty,
+                                                StringFormat.GenericTypographic).Width <= InnerW - 4)
+                            {
+                                size = pt;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (_dispFont == null || _dispFont.Size != size)
+            {
+                Font nf = new Font("Consolas", size, FontStyle.Bold);
+                Font old = _dispFont;
+                _dispFont = nf;
+                _lblDisp.Font = nf;
+                if (old != null) old.Dispose();
+            }
+        }
 
         // 数值区字号：挑能放下该行最长内容的最大字号（放不下就缩小，保证不截断）
         private static Font FitValueFont(int availPx, int maxChars)
@@ -944,6 +980,7 @@ namespace SerialAssist
         {
             _lblExpr.Text = _c.Expr;
             _lblDisp.Text = _c.Display();
+            FitDisplayFont(_lblDisp.Text);
 
             for (int i = 0; i < 4; i++)
             {

@@ -74,7 +74,7 @@ namespace SerialAssist
         private GroupBox _grpRx;
         private CalcPanel _calc;
         private Button btnCalc;
-        private const int CalcPanelW = 396;
+        private const int CalcPanelW = 328;   // = CalcPanel.InnerW(312) + 2 * InnerX(8)
 
         private Stopwatch _stopwatch = new Stopwatch();
         private StreamWriter _logWriter;
