@@ -346,8 +346,11 @@ namespace SerialAssist
         {
             bool show = !_calc.Visible;
             int delta = CalcPanelW + 8;
-            // 先改窗口大小再挪位置：grpRx 是 Left|Right 锚定的，顺序反了宽度会被拉伸
+            int rxWidth = _grpRx.Width;      // 接收区宽度必须保持不变：终端固定 80 列
+            // 先改窗口大小再挪位置：grpRx 是 Left|Right 锚定的，窗口一变宽它会被一起拉宽，
+            // 所以改完窗口要把宽度改回去，否则接收区右边缘会超出窗口、右边框被裁掉
             ClientSize = new Size(ClientSize.Width + (show ? delta : -delta), ClientSize.Height);
+            _grpRx.Width = rxWidth;
             _grpRx.Left += show ? delta : -delta;
             _calc.Visible = show;
             btnCalc.Text = show ? "隐藏计算器" : "程序员计算器";

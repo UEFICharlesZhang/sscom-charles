@@ -586,7 +586,8 @@ namespace SerialAssist
                 {
                     Text = WidthNames[i],
                     Location = new Point(InnerX + i * (rowBtnW + 2), y),
-                    Size = new Size(rowBtnW, 30),
+                    // 最后一个按钮吃掉除不尽的余数，保证整行右边缘正好落在 InnerX + InnerW
+                    Size = new Size(i == 3 ? InnerW - 3 * (rowBtnW + 2) : rowBtnW, 30),
                     FlatStyle = FlatStyle.Flat
                 };
                 b.Click += delegate(object s, EventArgs e)
@@ -750,7 +751,8 @@ namespace SerialAssist
             if (kh > KeyMaxH) kh = KeyMaxH;
             int blockW = InnerW - 2 * KeyInsetX;
             int kw = (blockW - 4 * KeyGap) / 5;
-            int x0 = InnerX + KeyInsetX + (blockW - (5 * kw + 4 * KeyGap)) / 2;
+            int rem = blockW - 4 * KeyGap - 5 * kw;   // 余数给最后一列，保证左右严格对称
+            int x0 = InnerX + KeyInsetX;
             int total = 6 * kh + 5 * KeyGap;
             int y0 = Math.Max(0, (avail - total) / 2);
             for (int r = 0; r < 6; r++)
@@ -760,8 +762,9 @@ namespace SerialAssist
                     Button b = _keyBtn[r, c];
                     if (b == null) continue;
                     int span = (r == 5 && c == 2) ? 3 : 1;
-                    b.SetBounds(x0 + c * (kw + KeyGap), y0 + r * (kh + KeyGap),
-                                span * kw + (span - 1) * KeyGap, kh);
+                    int w = span * kw + (span - 1) * KeyGap;
+                    if (c + span == 5) w += rem;
+                    b.SetBounds(x0 + c * (kw + KeyGap), y0 + r * (kh + KeyGap), w, kh);
                 }
             }
         }
@@ -820,7 +823,8 @@ namespace SerialAssist
                 for (int g = 0; g < 4; g++)
                 {
                     // 组号标在它对应的那一位（该组最低位）的正下方，和 Windows 计算器一样
-                    // 标签比位按钮宽（2 倍），但中心仍对准那一位，避免两位数被截断
+                    // 标签比位按钮宽（2 倍），但中心仍对准那一位，避免两位数被截断；
+                    // 标签没有边框和底色，最右那个盒子略微伸出面板也不影响观感
                     int lowBit = 60 - r * 16 - g * 4;
                     int bx = InnerX + bleft + g * (4 * bw + bgap) + 3 * bw;
                     Label l = new Label
