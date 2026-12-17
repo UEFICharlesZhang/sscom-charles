@@ -1433,6 +1433,8 @@ class SerialTool(tk.Tk):
             seq = "\x1bOC" if self._app_mode else "\x1b[C"
         elif keysym == "Left":
             seq = "\x1bOD" if self._app_mode else "\x1b[D"
+        elif keysym == "ISO_Left_Tab":         # Shift+Tab：反向补全（CBT）
+            seq = "\x1b[Z"
         elif keysym in KEY_SEQ:
             seq = KEY_SEQ[keysym]
         elif keysym in FKEY_SEQ:

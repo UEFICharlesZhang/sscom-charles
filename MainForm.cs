@@ -1099,6 +1099,31 @@ namespace SerialAssist
             }
         }
 
+        // Tab 是"对话框键"：WinForms 直接拿它做焦点切换（ProcessDialogKey），
+        // 根本不会触发 KeyDown —— KeyPreview 也拦不住，所以必须在 ProcessCmdKey 里处理。
+        // 否则在终端里按 Tab 补全，焦点会跑到左侧功能区。
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (TerminalKeyActive())
+            {
+                if (keyData == Keys.Tab)
+                {
+                    SendBytes(new byte[] { 0x09 }, 1);
+                    _txCount += 1;
+                    lblTxCount.Text = "发送: " + _txCount;
+                    return true;
+                }
+                if (keyData == (Keys.Tab | Keys.Shift))
+                {
+                    SendText("\x1b[Z");   // Shift+Tab：反向补全（CBT）
+                    _txCount += 3;
+                    lblTxCount.Text = "发送: " + _txCount;
+                    return true;
+                }
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
         private void OnTerminalKeyDown(object sender, KeyEventArgs e)
         {
             if (!TerminalKeyActive()) return;
