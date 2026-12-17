@@ -393,6 +393,21 @@ class TermScreen(object):
             self.Row = self._base() + min(hr - 1, self.ScreenRows - 1)
             self.Col = hc - 1
             self._ensure_row()
+        elif cmd == "f":                     # HVP：与 CUP 同义
+            hr = self._p(ps[0], 1) if len(ps) > 0 else 1
+            hc = self._p(ps[1], 1) if len(ps) > 1 else 1
+            hr = max(1, hr)
+            hc = max(1, hc)
+            self.Row = self._base() + min(hr - 1, self.ScreenRows - 1)
+            self.Col = hc - 1
+            self._ensure_row()
+        elif cmd == "G":                     # CHA：只改列
+            gc = self._p(ps[0], 1) if ps else 1
+            self.Col = max(0, gc - 1)
+        elif cmd == "d":                     # VPA：只改行（相对屏幕窗口）
+            dr = max(1, self._p(ps[0], 1) if ps else 1)
+            self.Row = self._base() + min(dr - 1, self.ScreenRows - 1)
+            self._ensure_row()
         elif cmd == "A":
             self.Row = max(self._base(), self.Row - (self._p(ps[0], 1) if ps else 1))
             self._ensure_row()

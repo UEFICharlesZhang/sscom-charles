@@ -1697,6 +1697,22 @@ namespace SerialAssist
                         EnsureRow();
                         break;
                     }
+                case 'f': goto case 'H';   // HVP：与 CUP 同义
+                case 'G':
+                    {
+                        int gc = ps.Length > 0 ? P(ps[0], 1) : 1;
+                        if (gc < 1) gc = 1;
+                        Col = gc - 1;
+                        break;
+                    }
+                case 'd':
+                    {
+                        int dr = ps.Length > 0 ? P(ps[0], 1) : 1;
+                        if (dr < 1) dr = 1;
+                        Row = Base() + Math.Min(dr - 1, ScreenRows - 1);
+                        EnsureRow();
+                        break;
+                    }
                 case 'A': Row = Math.Max(Base(), Row - (ps.Length > 0 ? P(ps[0], 1) : 1)); EnsureRow(); break;
                 case 'B': Row = Math.Min(Row + (ps.Length > 0 ? P(ps[0], 1) : 1), Base() + ScreenRows - 1); EnsureRow(); break;
                 case 'C': Col += (ps.Length > 0 ? P(ps[0], 1) : 1); break;
