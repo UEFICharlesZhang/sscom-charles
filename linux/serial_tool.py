@@ -738,17 +738,22 @@ class ProgCalc(object):
 
 CALC_ACCENT = "#0078D4"
 CALC_SEL_BG = "#E8F0FC"
+CALC_DIVIDER = "#B4B4B4"
 
 
 class CalcFrame(tk.Frame):
     """程序员计算器面板（参考 Windows 计算器的程序员页布局）。
 
-    结构：算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 位宽 → 64 位位图 → 位运算 → 移位方式 → 键盘。
+    结构：算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 位宽 → 位运算 → 移位方式 → 键盘
+          → 分隔线 → 64 位位图。
+    位图放在最下面（和 Windows 计算器一样），位按钮无边框，面板整体也不带外框。
     键盘区沿用原版的 5 列布局，括号（表达式栈）不支持，位置换成 AND / OR。
     """
 
     RADIX_NAMES = ("HEX", "DEC", "OCT", "BIN")
     RADIX_VALS = (16, 10, 8, 2)
+    # 每行最长可能的字符数：HEX 16 位、DEC 有符号 20 位、OCT 22 位、BIN 64 位
+    RADIX_MAX_CHARS = (16, 20, 22, 64)
     WIDTH_NAMES = ("QWORD", "DWORD", "WORD", "BYTE")
     WIDTH_VALS = (64, 32, 16, 8)
     SHIFT_NAMES = ("算术移位", "逻辑移位", "循环移位", "带进位循环移位")
@@ -765,15 +770,15 @@ class CalcFrame(tk.Frame):
     )
 
     PAD = 6            # 面板左右内边距
-    VAL_W = 330        # 四进制数值区固定宽度：64 位二进制要能完整放下
+    VAL_W = 310        # 四进制数值区固定宽度：64 位二进制要能完整放下
     ROW_H = 20
 
     def __init__(self, master, mono_family, ui_family):
-        tk.Frame.__init__(self, master, bd=1, relief="solid")
+        tk.Frame.__init__(self, master)          # 不带外框
         self.c = ProgCalc()
+        self.mono_family = mono_family
         self.font_expr = tkfont.Font(family=ui_family, size=9)
         self.font_disp = tkfont.Font(family=mono_family, size=16, weight="bold")
-        self.font_val = tkfont.Font(family=mono_family, size=11)
         self.font_bit = tkfont.Font(family=mono_family, size=8)
         self.font_lbl = tkfont.Font(family=ui_family, size=9)
         self.font_key = tkfont.Font(family=ui_family, size=11)
@@ -791,8 +796,18 @@ class CalcFrame(tk.Frame):
         self.bind("<KeyPress>", self._on_key)
 
     # ---------------------------------------------------------- 构建
+    def _fit_val_font(self, max_chars):
+        """数值区字号：挑能放下该行最长内容的最大字号（放不下就缩小，保证不截断）。"""
+        avail = self.VAL_W - 4
+        for size in (11, 10, 9, 8, 7, 6):
+            f = tkfont.Font(family=self.mono_family, size=size)
+            if f.measure("0" * max_chars) <= avail:
+                return f
+        return f
+
     def _build(self):
         pad = self.PAD
+        base = self.cget("bg")
 
         self.lbl_expr = ttk.Label(self, anchor="e", foreground="gray", font=self.font_expr)
         self.lbl_expr.pack(fill="x", padx=pad, pady=(pad, 0))
@@ -800,7 +815,7 @@ class CalcFrame(tk.Frame):
         self.lbl_disp.pack(fill="x", padx=pad, pady=(0, 4))
 
         # 四进制显示：点哪行就按哪行输入
-        # 数值区套一个固定宽度的盒子并关掉几何传播：64 位二进制的文本再长也不会把面板撑宽
+        # 数值区套一个固定宽度的盒子并关掉几何传播：再长的文本也不会把面板撑宽
         f = tk.Frame(self)
         f.pack(fill="x", padx=pad)
         for i in range(4):
@@ -808,12 +823,14 @@ class CalcFrame(tk.Frame):
             row.pack(fill="x", pady=1)
             bar = tk.Frame(row, width=3, height=self.ROW_H - 2, bg=CALC_ACCENT)
             bar.pack(side="left", padx=(0, 4))
-            nm = tk.Label(row, text=self.RADIX_NAMES[i], width=5, anchor="w", font=self.font_lbl)
+            nm = tk.Label(row, text=self.RADIX_NAMES[i], width=4, anchor="w",
+                          font=self.font_lbl)
             nm.pack(side="left")
             box = tk.Frame(row, width=self.VAL_W, height=self.ROW_H)
             box.pack(side="left", fill="x", expand=True)
             box.pack_propagate(False)
-            val = tk.Label(box, text="0", anchor="w", font=self.font_val)
+            val = tk.Label(box, text="0", anchor="w",
+                           font=self._fit_val_font(self.RADIX_MAX_CHARS[i]))
             val.pack(fill="both", expand=True)
             for w in (row, bar, nm, box, val):
                 w.bind("<Button-1>", lambda e, idx=i: self._pick_radix(idx))
@@ -824,32 +841,12 @@ class CalcFrame(tk.Frame):
 
         # 位宽
         f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(6, 0))
+        f.pack(fill="x", padx=pad, pady=(8, 0))
         for i in range(4):
             b = tk.Button(f, text=self.WIDTH_NAMES[i], font=self.font_lbl, relief="flat",
                           bd=1, takefocus=0, command=lambda idx=i: self._pick_width(idx))
             b.pack(side="left", fill="x", expand=True, padx=1)
             self._width_btn.append(b)
-
-        # 64 位位图：4 行 × 16 位，按半字节分组，和原版一样
-        f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(6, 0))
-        for g in range(4):
-            f.columnconfigure(g * 5 + 4, minsize=6)
-        for r in range(4):
-            for p in range(16):
-                bit = 63 - (r * 16 + p)
-                g = p // 4
-                b = tk.Button(f, text="0", width=2, font=self.font_bit, relief="flat", bd=1,
-                              padx=0, pady=0, takefocus=0,
-                              command=lambda i=bit: self._flip(i))
-                b.grid(row=r * 2, column=g * 5 + (p % 4), padx=0, pady=0)
-                self._bit_btn[bit] = b
-            for g in range(4):
-                low = 60 - r * 16 - g * 4
-                tk.Label(f, text=str(low), font=self.font_bit, fg="gray",
-                         padx=0, pady=0).grid(
-                    row=r * 2 + 1, column=g * 5, columnspan=4, sticky="we")
 
         # 位运算：AND / OR 在键盘里，其余四个放这里（原版在弹出面板里）
         f = tk.Frame(self)
@@ -870,7 +867,7 @@ class CalcFrame(tk.Frame):
 
         # 键盘：5 列 × 6 行，"=" 跨两列
         f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(6, pad))
+        f.pack(fill="x", padx=pad, pady=(6, 0))
         for c in range(5):
             f.columnconfigure(c, weight=1)
         for r, row in enumerate(self.KEYS):
@@ -887,12 +884,28 @@ class CalcFrame(tk.Frame):
                 if len(kid) == 1 and kid in DIGITS:
                     self._digit_btn[DIGITS.index(kid)] = b
 
-        # 数值区字号自适应：保证 64 位二进制能完整显示（放不下就逐级缩小）
-        avail = self.VAL_W - 4
-        for size in (11, 10, 9, 8, 7, 6):
-            self.font_val.configure(size=size)
-            if self.font_val.measure("0" * 64) <= avail:
-                break
+        # 分隔线 + 64 位位图：4 行 × 16 位，按半字节分组，组号标在每行下方
+        # 位按钮无边框（原版也是），只靠间距和颜色区分
+        tk.Frame(self, height=1, bg=CALC_DIVIDER).pack(fill="x", padx=pad, pady=(10, 6))
+
+        f = tk.Frame(self)
+        f.pack(fill="x", padx=pad, pady=(0, pad))
+        for g in range(4):
+            f.columnconfigure(g * 5 + 4, minsize=6)
+        for r in range(4):
+            for p in range(16):
+                bit = 63 - (r * 16 + p)
+                g = p // 4
+                b = tk.Button(f, text="0", width=2, font=self.font_bit, relief="flat",
+                              bd=0, highlightthickness=0, padx=0, pady=0, bg=base,
+                              takefocus=0, command=lambda i=bit: self._flip(i))
+                b.grid(row=r * 2, column=g * 5 + (p % 4), padx=0, pady=0)
+                self._bit_btn[bit] = b
+            for g in range(4):
+                low = 60 - r * 16 - g * 4
+                tk.Label(f, text=str(low), font=self.font_bit, fg="gray", bg=base,
+                         padx=0, pady=0).grid(
+                    row=r * 2 + 1, column=g * 5, columnspan=4, sticky="we")
 
     # ---------------------------------------------------------- 操作
     def _pick_radix(self, i):

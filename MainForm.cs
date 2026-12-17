@@ -74,7 +74,7 @@ namespace SerialAssist
         private GroupBox _grpRx;
         private CalcPanel _calc;
         private Button btnCalc;
-        private const int CalcPanelW = 460;
+        private const int CalcPanelW = 396;
 
         private Stopwatch _stopwatch = new Stopwatch();
         private StreamWriter _logWriter;
@@ -334,7 +334,6 @@ namespace SerialAssist
                 Location = new Point(266, 8),
                 Size = new Size(CalcPanelW, grpRxH),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
-                BorderStyle = BorderStyle.FixedSingle,
                 Visible = false
             };
             // 面板高度按内容算，不占满整列

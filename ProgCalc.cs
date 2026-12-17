@@ -336,15 +336,19 @@ namespace SerialAssist
     }
 
     // 程序员计算器面板（参考 Windows 计算器的程序员页布局）。
-    // 结构：算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 位宽 → 64 位位图 → 位运算 → 移位方式 → 键盘。
+    // 结构：算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 位宽 → 位运算 → 移位方式 → 键盘 → 分隔线 → 64 位位图。
+    // 位图放在最下面（和 Windows 计算器一样），位按钮无边框，面板整体也不带外框。
     // 键盘区沿用原版的 5 列布局，括号（表达式栈）不支持，位置换成 AND / OR。
     public class CalcPanel : Panel
     {
-        private const int InnerX = 10;
-        private const int InnerW = 440;
+        private const int InnerX = 8;
+        private const int InnerW = 380;
+        private const int ValX = 46;          // 四进制数值起点（HEX 标签右边）
 
         private static readonly string[] RadixNames = { "HEX", "DEC", "OCT", "BIN" };
         private static readonly int[] RadixVals = { 16, 10, 8, 2 };
+        // 每行最长可能的字符数：HEX 16 位、DEC 有符号 20 位、OCT 22 位、BIN 64 位
+        private static readonly int[] RadixMaxChars = { 16, 20, 22, 64 };
         private static readonly string[] WidthNames = { "QWORD", "DWORD", "WORD", "BYTE" };
         private static readonly int[] WidthVals = { 64, 32, 16, 8 };
         private static readonly string[] ShiftNames = { "算术移位", "逻辑移位", "循环移位", "带进位循环移位" };
@@ -370,7 +374,7 @@ namespace SerialAssist
             Font = new Font("Microsoft YaHei UI", 9F);
             _bg = BackColor;
 
-            int y = 8;
+            int y = 6;
 
             // ---- 算式 + 主显示 ----
             _lblExpr = new Label
@@ -390,12 +394,14 @@ namespace SerialAssist
                 Font = new Font("Consolas", 16F, FontStyle.Bold)
             };
             Controls.Add(_lblDisp);
-            y += 38;
+            y += 40;
 
             // ---- 四进制显示（HEX / DEC / OCT / BIN），点哪行就按哪行输入 ----
+            // 每行字号按自身最长内容自适应：HEX/DEC/OCT 保持大字号，只有 BIN 需要缩到能放下 64 位
             for (int i = 0; i < 4; i++)
             {
                 int idx = i;
+                Font valFont = FitValueFont(InnerW - ValX - 4, RadixMaxChars[i]);
                 Panel row = new Panel { Location = new Point(InnerX, y), Size = new Size(InnerW, 22), BackColor = _bg };
                 Panel bar = new Panel
                 {
@@ -408,15 +414,15 @@ namespace SerialAssist
                 {
                     Text = RadixNames[i],
                     Location = new Point(8, 2),
-                    Size = new Size(40, 18),
+                    Size = new Size(34, 18),
                     TextAlign = ContentAlignment.MiddleLeft
                 };
                 Label val = new Label
                 {
-                    Location = new Point(52, 2),
-                    Size = new Size(InnerW - 58, 18),
+                    Location = new Point(ValX, 2),
+                    Size = new Size(InnerW - ValX, 18),
                     TextAlign = ContentAlignment.MiddleLeft,
-                    Font = new Font("Consolas", 8F)
+                    Font = valFont
                 };
                 row.Controls.AddRange(new Control[] { bar, nm, val });
                 EventHandler pick = delegate(object s, EventArgs e)
@@ -435,10 +441,11 @@ namespace SerialAssist
                 Controls.Add(row);
                 y += 22;
             }
-            y += 6;
+            y += 8;
+
+            int rowBtnW = (InnerW - 3 * 2) / 4;
 
             // ---- 位宽 ----
-            int rowBtnW = (InnerW - 3 * 2) / 4;
             for (int i = 0; i < 4; i++)
             {
                 int idx = i;
@@ -459,53 +466,6 @@ namespace SerialAssist
                 Controls.Add(b);
             }
             y += 32;
-
-            // ---- 64 位位图：4 行 × 16 位，按半字节分组，和原版一样 ----
-            const int bw = 24, bh = 24, bgap = 8, bleft = 20, bpitch = 38;
-            for (int r = 0; r < 4; r++)
-            {
-                int rowY = y + r * bpitch;
-                for (int p = 0; p < 16; p++)
-                {
-                    int bit = 63 - (r * 16 + p);
-                    int g = p / 4;
-                    int bx = InnerX + bleft + g * (4 * bw + bgap) + (p % 4) * bw;
-                    Button b = new Button
-                    {
-                        Location = new Point(bx, rowY),
-                        Size = new Size(bw, bh),
-                        FlatStyle = FlatStyle.Flat,
-                        Font = new Font("Consolas", 9F),
-                        Text = "0",
-                        TabStop = false
-                    };
-                    b.FlatAppearance.BorderSize = 1;
-                    int bitIndex = bit;
-                    b.Click += delegate(object s, EventArgs e)
-                    {
-                        _c.FlipBit(bitIndex);
-                        UpdateUi();
-                        Focus();
-                    };
-                    _bitBtn[bit] = b;
-                    Controls.Add(b);
-                }
-                for (int g = 0; g < 4; g++)
-                {
-                    int lowBit = 60 - r * 16 - g * 4;
-                    Label l = new Label
-                    {
-                        Text = lowBit.ToString(),
-                        Location = new Point(InnerX + bleft + g * (4 * bw + bgap), rowY + bh),
-                        Size = new Size(4 * bw, 13),
-                        TextAlign = ContentAlignment.MiddleCenter,
-                        Font = new Font("Consolas", 7.5F),
-                        ForeColor = Color.Gray
-                    };
-                    Controls.Add(l);
-                }
-            }
-            y += 4 * bpitch + 6;
 
             // ---- 位运算：AND / OR 在键盘里，其余四个放这里（原版在弹出面板里）----
             string[] bwOps = { "xor", "not", "nand", "nor" };
@@ -531,11 +491,11 @@ namespace SerialAssist
             y += 32;
 
             // ---- 移位方式（原版在"移位"弹出面板里）----
-            Label lblShift = new Label { Text = "移位", Location = new Point(InnerX, y + 4), Size = new Size(36, 18) };
+            Label lblShift = new Label { Text = "移位", Location = new Point(InnerX, y + 4), Size = new Size(34, 18) };
             _cmbShift = new ComboBox
             {
-                Location = new Point(InnerX + 40, y),
-                Size = new Size(InnerW - 40, 24),
+                Location = new Point(InnerX + 38, y),
+                Size = new Size(InnerW - 38, 24),
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
             _cmbShift.Items.AddRange(ShiftNames);
@@ -590,11 +550,92 @@ namespace SerialAssist
                     Controls.Add(b);
                 }
             }
+            y += 6 * (kh + kg) + 8;
+
+            // ---- 分隔线 + 64 位位图：4 行 × 16 位，按半字节分组，组号标在每行下方 ----
+            // 位按钮无边框（原版也是），只靠间距和颜色区分
+            Panel divider = new Panel
+            {
+                Location = new Point(InnerX, y),
+                Size = new Size(InnerW, 1),
+                BackColor = Color.FromArgb(180, 180, 180)
+            };
+            Controls.Add(divider);
+            y += 8;
+
+            const int bleft = 18, bgap = 8, bh = 22;
+            int bw = (InnerW - bleft - 3 * bgap) / 16;
+            const int bpitch = 36;
+            for (int r = 0; r < 4; r++)
+            {
+                int rowY = y + r * bpitch;
+                for (int p = 0; p < 16; p++)
+                {
+                    int bit = 63 - (r * 16 + p);
+                    int g = p / 4;
+                    int bx = InnerX + bleft + g * (4 * bw + bgap) + (p % 4) * bw;
+                    Button b = new Button
+                    {
+                        Location = new Point(bx, rowY),
+                        Size = new Size(bw, bh),
+                        FlatStyle = FlatStyle.Flat,
+                        Font = new Font("Consolas", 9F),
+                        BackColor = _bg,
+                        Text = "0",
+                        TabStop = false
+                    };
+                    b.FlatAppearance.BorderSize = 0;
+                    b.FlatAppearance.MouseOverBackColor = Color.FromArgb(232, 240, 252);
+                    b.FlatAppearance.MouseDownBackColor = Color.FromArgb(210, 226, 248);
+                    int bitIndex = bit;
+                    b.Click += delegate(object s, EventArgs e)
+                    {
+                        _c.FlipBit(bitIndex);
+                        UpdateUi();
+                        Focus();
+                    };
+                    _bitBtn[bit] = b;
+                    Controls.Add(b);
+                }
+                for (int g = 0; g < 4; g++)
+                {
+                    int lowBit = 60 - r * 16 - g * 4;
+                    Label l = new Label
+                    {
+                        Text = lowBit.ToString(),
+                        Location = new Point(InnerX + bleft + g * (4 * bw + bgap), rowY + bh),
+                        Size = new Size(4 * bw, 12),
+                        TextAlign = ContentAlignment.MiddleCenter,
+                        Font = new Font("Consolas", 7.5F),
+                        ForeColor = Color.Gray
+                    };
+                    Controls.Add(l);
+                }
+            }
+            y += 4 * bpitch + 4;
 
             UpdateUi();
         }
 
         public ProgCalc Engine { get { return _c; } }
+
+        // 数值区字号：挑能放下该行最长内容的最大字号（放不下就缩小，保证不截断）
+        private static Font FitValueFont(int availPx, int maxChars)
+        {
+            using (Bitmap bmp = new Bitmap(1, 1))
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                foreach (float pt in new float[] { 10F, 9F, 8F, 7.5F, 7F, 6.5F, 6F })
+                {
+                    Font f = new Font("Consolas", pt);
+                    SizeF s = g.MeasureString(new string('0', maxChars), f, PointF.Empty,
+                                              StringFormat.GenericTypographic);
+                    if (s.Width <= availPx) return f;
+                    f.Dispose();
+                }
+            }
+            return new Font("Consolas", 6F);
+        }
 
         private static string KeyText(string id)
         {
