@@ -946,7 +946,9 @@ class CalcFrame(tk.Frame):
         for i in range(4):
             b = tk.Button(f, text=self.WIDTH_NAMES[i], font=self.font_lbl, relief="flat",
                           bd=1, takefocus=0, command=lambda idx=i: self._pick_width(idx))
-            b.pack(side="left", fill="x", expand=True, padx=1)
+            # 按钮之间留 1 px 缝，最外侧不留：整行左右边缘和四进制行对齐
+            b.pack(side="left", fill="x", expand=True,
+                   padx=(0 if i == 0 else 1, 0 if i == 3 else 1))
             self._width_btn.append(b)
 
         # 位运算 / 移位：原版是两个带 Flyout 的按钮，这里做成下拉菜单
@@ -960,7 +962,7 @@ class CalcFrame(tk.Frame):
         for op, txt in self.BIT_OPS:
             m.add_command(label=txt, command=lambda o=op: self._press_bitwise(o))
         self.btn_bitwise.configure(menu=m)
-        self.btn_bitwise.pack(side="left", fill="x", expand=True, padx=1)
+        self.btn_bitwise.pack(side="left", fill="x", expand=True, padx=(0, 1))
 
         self.btn_shift = tk.Menubutton(f, text="移位 ▼", font=self.font_lbl,
                                        relief="flat", bd=1, indicatoron=False,
@@ -970,7 +972,7 @@ class CalcFrame(tk.Frame):
             m.add_radiobutton(label=name, variable=self._shift_var, value=mode,
                               command=self._on_shift)
         self.btn_shift.configure(menu=m)
-        self.btn_shift.pack(side="left", fill="x", expand=True, padx=1)
+        self.btn_shift.pack(side="left", fill="x", expand=True, padx=(1, 0))
 
         # 键盘：5 列 × 6 行，在剩余空间里垂直居中
         mid = tk.Frame(self)
@@ -979,7 +981,7 @@ class CalcFrame(tk.Frame):
         mid.rowconfigure(0, weight=1)
         mid.rowconfigure(2, weight=1)
         f = tk.Frame(mid)
-        f.grid(row=1, column=0, sticky="we", padx=12)   # 左右各收一点，整体水平居中
+        f.grid(row=1, column=0, sticky="we")   # 和上下各区块左右对齐
         for c in range(5):
             f.columnconfigure(c, weight=1)
         for r in range(6):
@@ -992,7 +994,8 @@ class CalcFrame(tk.Frame):
                 b = tk.Button(f, text=self.KEY_TEXT.get(kid, kid), font=self.font_key,
                               relief="flat", bd=1, takefocus=0,
                               command=lambda k=kid: self.press(k))
-                b.grid(row=r, column=c, columnspan=span, sticky="nsew", padx=1, pady=1)
+                b.grid(row=r, column=c, columnspan=span, sticky="nsew",
+                       padx=(0 if c == 0 else 1, 0 if c + span == 5 else 1), pady=1)
                 if kid == "clear":
                     self._btn_clear = b
                 elif kid == "ce":
@@ -1003,7 +1006,7 @@ class CalcFrame(tk.Frame):
         self._build_bit_area(base)
 
     # 底部停靠：分隔线 + 64 位位图（4 行 × 16 位，按半字节分组）
-    # 位按钮无边框（原版也是），只靠间距和颜色区分；左右边距对称
+    # 位按钮无边框（原版也是），只靠间距和颜色区分；整块和上面各区块左右对齐
     def _build_bit_area(self, base):
         pad = self.PAD
         host = tk.Frame(self)
@@ -1018,13 +1021,14 @@ class CalcFrame(tk.Frame):
             bw, bh = self._measure_bit_btn()
             if 16 * bw + 3 * self.BIT_GAP <= inner:
                 break
-        left = max(0, (inner - 16 * bw - 3 * self.BIT_GAP) // 2)   # 左右边距相等
 
         grid = tk.Frame(host)
         grid.pack(fill="x")
         for g in range(5):                      # 0/5/10/15/20 是间隔列
             col = g * 5
-            grid.columnconfigure(col, minsize=left if g in (0, 4) else self.BIT_GAP)
+            grid.columnconfigure(col, minsize=0 if g in (0, 4) else self.BIT_GAP)
+        for c in range(16):                     # 位按钮列平分剩余宽度，左右和上面各区块对齐
+            grid.columnconfigure(1 + (c // 4) * 5 + (c % 4), weight=1)
         for r in range(4):
             for p in range(16):
                 bit = 63 - (r * 16 + p)
@@ -1032,7 +1036,7 @@ class CalcFrame(tk.Frame):
                 b = tk.Button(grid, text="0", width=2, font=self.font_bit, relief="flat",
                               bd=0, highlightthickness=0, padx=0, pady=0, bg=base,
                               takefocus=0, command=lambda i=bit: self._flip(i))
-                b.grid(row=r * 2, column=1 + g * 5 + (p % 4), padx=0, pady=0)
+                b.grid(row=r * 2, column=1 + g * 5 + (p % 4), padx=0, pady=0, sticky="we")
                 self._bit_btn[bit] = b
             for g in range(4):
                 # 组号标在它对应的那一位（该组最低位）的正下方，和 Windows 计算器一样
@@ -1504,7 +1508,10 @@ class SerialTool(tk.Tk):
         ttk.Button(gb4, text="...", width=3, command=self._on_browse).grid(row=1, column=2, pady=2)
 
         # ---------- 程序员计算器：嵌在控制区和接收区之间，默认隐藏 ----------
-        self.calc = CalcFrame(main, self.mono_family, self.ui_family)
+        # 外框和左侧功能区一样（ttk.LabelFrame），里面再放无框的面板
+        self.calc_box = ttk.LabelFrame(main, text="程序员计算器", padding=6)
+        self.calc = CalcFrame(self.calc_box, self.mono_family, self.ui_family)
+        self.calc.pack(fill="both", expand=True)
 
         # ---------- 右侧接收区 ----------
         right = ttk.LabelFrame(main, text="接收区", padding=6)
@@ -1555,12 +1562,12 @@ class SerialTool(tk.Tk):
     # 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
     def _toggle_calc(self):
         if self.calc_visible:
-            self.calc.pack_forget()
+            self.calc_box.pack_forget()
             self.btn_calc.configure(text="程序员计算器")
             self.calc_visible = False
             focus = self.txt
         else:
-            self.calc.pack(side="left", fill="y", padx=(0, 8), before=self.right_frame)
+            self.calc_box.pack(side="left", fill="y", padx=(0, 8), before=self.right_frame)
             self.btn_calc.configure(text="隐藏计算器")
             self.calc_visible = True
             focus = self.calc

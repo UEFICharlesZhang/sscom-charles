@@ -72,9 +72,10 @@ namespace SerialAssist
 
         // 程序员计算器：嵌在控制区和接收区之间，默认隐藏
         private GroupBox _grpRx;
+        private GroupBox _calcBox;   // 和左侧功能区一样的分组框（带标题的外框）
         private CalcPanel _calc;
         private Button btnCalc;
-        private const int CalcPanelW = 328;   // = CalcPanel.InnerW(312) + 2 * InnerX(8)
+        private const int CalcPanelW = 334;   // 分组框宽：GroupBox 左右各内缩 3 px，内部面板正好 328 = InnerW(312) + 2 * InnerX(8)
 
         private Stopwatch _stopwatch = new Stopwatch();
         private StreamWriter _logWriter;
@@ -329,22 +330,25 @@ namespace SerialAssist
             strip.Items.AddRange(new ToolStripItem[] { lblStatus, lblRxCount, lblTxCount });
 
             // ---- 程序员计算器：嵌在控制区和接收区之间，默认隐藏 ----
-            // 面板占满整列高度：位图钉在底部，中间空出来的一段是记忆功能区
-            _calc = new CalcPanel
+            // 外框和左侧功能区一样（带标题的 GroupBox），里面是无框的面板，占满整列高度
+            _calcBox = new GroupBox
             {
+                Text = "程序员计算器",
                 Location = new Point(266, 8),
                 Size = new Size(CalcPanelW, grpRxH),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom,
                 Visible = false
             };
+            _calc = new CalcPanel { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
+            _calcBox.Controls.Add(_calc);
 
-            Controls.AddRange(new Control[] { pnlLeft, _calc, _grpRx, strip });
+            Controls.AddRange(new Control[] { pnlLeft, _calcBox, _grpRx, strip });
         }
 
         // 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
         private void OnToggleCalc(object sender, EventArgs e)
         {
-            bool show = !_calc.Visible;
+            bool show = !_calcBox.Visible;
             int delta = CalcPanelW + 8;
             int rxWidth = _grpRx.Width;      // 接收区宽度必须保持不变：终端固定 80 列
             // 先改窗口大小再挪位置：grpRx 是 Left|Right 锚定的，窗口一变宽它会被一起拉宽，
@@ -352,7 +356,7 @@ namespace SerialAssist
             ClientSize = new Size(ClientSize.Width + (show ? delta : -delta), ClientSize.Height);
             _grpRx.Width = rxWidth;
             _grpRx.Left += show ? delta : -delta;
-            _calc.Visible = show;
+            _calcBox.Visible = show;
             btnCalc.Text = show ? "隐藏计算器" : "程序员计算器";
 
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
@@ -362,7 +366,7 @@ namespace SerialAssist
 
         private bool CalcHasFocus()
         {
-            return _calc != null && _calc.Visible && _calc.ContainsFocus;
+            return _calcBox != null && _calcBox.Visible && _calc.ContainsFocus;
         }
 
         private void LoadPorts()

@@ -404,7 +404,7 @@ namespace SerialAssist
         private const int KeyGap = 4;
         private const int KeyMinH = 26;
         private const int KeyMaxH = 42;
-        private const int KeyInsetX = 14;   // 键盘块左右各收一点，整体水平居中
+        private const int KeyInsetX = 0;    // 键盘和上下各区块左右对齐，不再单独内缩
 
         private static readonly string[] RadixNames = { "HEX", "DEC", "OCT", "BIN" };
         private static readonly int[] RadixVals = { 16, 10, 8, 2 };
