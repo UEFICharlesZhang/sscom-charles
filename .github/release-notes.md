@@ -1,4 +1,13 @@
-## 本次更新（v1.1.3）
+## 本次更新（v1.1.4）
+
+1. **修复终端里按 Tab 补全时焦点跳到左侧功能区**：Tab 是 WinForms 的"对话框键"，
+   消息直接进 `ProcessDialogKey` 做焦点切换、根本不触发 `KeyDown`（`KeyPreview` 也拦不住）。
+   改为在 `ProcessCmdKey` 里拦截：`Tab` 发 `0x09`、`Shift+Tab` 发 `ESC [ Z`（反向补全），焦点不动。
+   Linux 版顺手补上 `ISO_Left_Tab`（X11 上 Shift+Tab 的 keysym）
+2. **窗口标题带版本号**：`Charles 的串口调试小助手 v1.1.4` / `Charles Serial Tool v1.1.4`，
+   同时开多个窗口或对比新旧版本时一眼能分清
+
+## v1.1.3 起的重要更新
 
 1. **终端真正支持中文**：按东亚宽度建模——汉字 / 全角 / emoji 占 2 格，组合字符与零宽字符不占列，
    覆盖、退格、EL/ED 擦除跨双宽字符时整格处理，不会出现"半个汉字"
