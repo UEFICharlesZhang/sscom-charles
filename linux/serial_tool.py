@@ -744,10 +744,13 @@ CALC_DIVIDER = "#B4B4B4"
 class CalcFrame(tk.Frame):
     """程序员计算器面板（参考 Windows 计算器的程序员页布局）。
 
-    结构：算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → 位宽 → 位运算 → 移位方式 → 键盘
-          → 记忆功能区 → [底部停靠] 分隔线 + 64 位位图。
-    位图钉在面板最下面（和 Windows 计算器一样），位按钮无边框，组号标在它对应的那个位的正下方。
-    键盘区沿用原版的 5 列布局，括号（表达式栈）不支持，位置换成 AND / OR。
+    结构（自上而下）：
+      算式 + 主显示 → HEX/DEC/OCT/BIN 四行 → QWORD/DWORD/WORD/BYTE（点击切换）
+      → 「位运算 ▼」「移位 ▼」两个下拉（原版是带 Flyout 的 OperatorPanelButton）
+      → 5 列 × 6 行键盘（左列 A-F，右列运算符，"=" 跨 3 列）
+      → [底部停靠] 分隔线 + 64 位位图。
+    位图钉在面板最下面，位按钮无边框，组号标在它对应的那一位的正下方。
+    键盘块在顶部区块和位图之间的剩余空间里垂直居中。
     """
 
     RADIX_NAMES = ("HEX", "DEC", "OCT", "BIN")
@@ -758,34 +761,35 @@ class CalcFrame(tk.Frame):
     WIDTH_VALS = (64, 32, 16, 8)
     SHIFT_NAMES = ("算术移位", "逻辑移位", "循环移位", "带进位循环移位")
     SHIFT_VALS = ("arith", "logical", "rotate", "rotate_carry")
-    KEY_TEXT = {"lsh": "<<", "rsh": ">>", "clear": "C", "back": "←",
-                "and": "AND", "or": "OR", "/": "÷", "*": "×", "-": "−", "neg": "±"}
+    BIT_OPS = (("and", "AND"), ("or", "OR"), ("not", "NOT"),
+               ("nand", "NAND"), ("nor", "NOR"), ("xor", "XOR"))
+    KEY_TEXT = {"lsh": "<<", "rsh": ">>", "clear": "C", "ce": "CE", "back": "←",
+                "/": "÷", "*": "×", "-": "−", "neg": "±"}
     KEYS = (
-        ("A", "lsh", "rsh", "clear", "back"),
-        ("B", "and", "or", "%", "/"),
-        ("C", "7", "8", "9", "*"),
-        ("D", "4", "5", "6", "-"),
-        ("E", "1", "2", "3", "+"),
-        ("F", "neg", "0", "=", "="),
+        ("A", "lsh", "rsh", "clear", "ce"),
+        ("B", "7", "8", "9", "/"),
+        ("C", "4", "5", "6", "*"),
+        ("D", "1", "2", "3", "-"),
+        ("E", "neg", "0", "%", "+"),
+        ("F", "back", "=", "=", "="),
     )
-    MEM_OPS = (("mc", "MC"), ("mr", "MR"), ("ms", "MS"), ("m+", "M+"), ("m-", "M−"))
 
     PAD = 6            # 面板左右内边距
     VAL_W = 310        # 四进制数值区固定宽度：64 位二进制要能完整放下
     ROW_H = 20
     BIT_GAP = 8        # 位图里每 4 位一组的间隔
+    KEY_H = 46         # 键盘按钮高度
 
     def __init__(self, master, mono_family, ui_family):
         tk.Frame.__init__(self, master)          # 不带外框
         self.c = ProgCalc()
-        self.mem = 0
         self.mono_family = mono_family
         self.font_expr = tkfont.Font(family=ui_family, size=9)
         self.font_disp = tkfont.Font(family=mono_family, size=16, weight="bold")
         self.font_lbl = tkfont.Font(family=ui_family, size=9)
         self.font_key = tkfont.Font(family=ui_family, size=11)
-        self.font_mem = tkfont.Font(family=mono_family, size=10)
         self.font_bit = tkfont.Font(family=mono_family, size=12, weight="bold")
+        self._shift_var = tk.StringVar(self, value="arith")
         self._radix_row = []
         self._radix_bar = []
         self._radix_nm = []
@@ -794,8 +798,9 @@ class CalcFrame(tk.Frame):
         self._bit_btn = {}
         self._digit_btn = {}
         self._btn_clear = None
-        self._lbl_mem = None
-        self._cmb_shift = None
+        self._btn_ce = None
+        self.btn_bitwise = None
+        self.btn_shift = None
         self._build()
         self.refresh()
         self.bind("<KeyPress>", self._on_key)
@@ -852,7 +857,7 @@ class CalcFrame(tk.Frame):
             self._radix_nm.append(nm)
             self._radix_val.append(val)
 
-        # 位宽
+        # 位宽：点击切换（和原版的 ProgWordSizeButton 一样）
         f = tk.Frame(self)
         f.pack(fill="x", padx=pad, pady=(8, 0))
         for i in range(4):
@@ -861,54 +866,56 @@ class CalcFrame(tk.Frame):
             b.pack(side="left", fill="x", expand=True, padx=1)
             self._width_btn.append(b)
 
-        # 位运算：AND / OR 在键盘里，其余四个放这里（原版在弹出面板里）
+        # 位运算 / 移位：原版是两个带 Flyout 的按钮，这里做成下拉菜单
         f = tk.Frame(self)
         f.pack(fill="x", padx=pad, pady=(6, 0))
-        for op, txt in (("xor", "XOR"), ("not", "NOT"), ("nand", "NAND"), ("nor", "NOR")):
-            b = tk.Button(f, text=txt, font=self.font_lbl, relief="flat", bd=1, takefocus=0,
-                          command=lambda o=op: self._press_bitwise(o))
-            b.pack(side="left", fill="x", expand=True, padx=1)
 
-        # 移位方式（原版在"移位"弹出面板里）
-        f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(6, 0))
-        tk.Label(f, text="移位", font=self.font_lbl).pack(side="left")
-        self._cmb_shift = ttk.Combobox(f, values=list(self.SHIFT_NAMES), state="readonly",
-                                       font=self.font_lbl, takefocus=0)
-        self._cmb_shift.pack(side="left", fill="x", expand=True, padx=(4, 0))
-        self._cmb_shift.bind("<<ComboboxSelected>>", self._on_shift)
+        self.btn_bitwise = tk.Menubutton(f, text="位运算 ▼", font=self.font_lbl,
+                                         relief="flat", bd=1, indicatoron=False,
+                                         takefocus=0)
+        m = tk.Menu(self.btn_bitwise, tearoff=0, font=self.font_lbl)
+        for op, txt in self.BIT_OPS:
+            m.add_command(label=txt, command=lambda o=op: self._press_bitwise(o))
+        self.btn_bitwise.configure(menu=m)
+        self.btn_bitwise.pack(side="left", fill="x", expand=True, padx=1)
 
-        # 键盘：5 列 × 6 行，"=" 跨两列
-        f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(6, 0))
+        self.btn_shift = tk.Menubutton(f, text="移位 ▼", font=self.font_lbl,
+                                       relief="flat", bd=1, indicatoron=False,
+                                       takefocus=0)
+        m = tk.Menu(self.btn_shift, tearoff=0, font=self.font_lbl)
+        for name, mode in zip(self.SHIFT_NAMES, self.SHIFT_VALS):
+            m.add_radiobutton(label=name, variable=self._shift_var, value=mode,
+                              command=self._on_shift)
+        self.btn_shift.configure(menu=m)
+        self.btn_shift.pack(side="left", fill="x", expand=True, padx=1)
+
+        # 键盘：5 列 × 6 行，在剩余空间里垂直居中
+        mid = tk.Frame(self)
+        mid.pack(fill="both", expand=True, padx=pad, pady=(8, 0))
+        mid.columnconfigure(0, weight=1)
+        mid.rowconfigure(0, weight=1)
+        mid.rowconfigure(2, weight=1)
+        f = tk.Frame(mid)
+        f.grid(row=1, column=0, sticky="we")
         for c in range(5):
             f.columnconfigure(c, weight=1)
+        for r in range(6):
+            f.rowconfigure(r, minsize=self.KEY_H)
         for r, row in enumerate(self.KEYS):
             for c, kid in enumerate(row):
-                if kid == "=" and c == 4:
-                    continue          # 跨两列，只建一个
-                span = 2 if kid == "=" else 1
+                if kid == "=" and c > 2:
+                    continue          # 跨 3 列，只建一个
+                span = 3 if kid == "=" else 1
                 b = tk.Button(f, text=self.KEY_TEXT.get(kid, kid), font=self.font_key,
                               relief="flat", bd=1, takefocus=0,
                               command=lambda k=kid: self.press(k))
-                b.grid(row=r, column=c, columnspan=span, sticky="we", padx=1, pady=1)
+                b.grid(row=r, column=c, columnspan=span, sticky="nsew", padx=1, pady=1)
                 if kid == "clear":
                     self._btn_clear = b
+                elif kid == "ce":
+                    self._btn_ce = b
                 if len(kid) == 1 and kid in DIGITS:
                     self._digit_btn[DIGITS.index(kid)] = b
-
-        # 记忆功能区（位图下移到底部后空出来的那一段）
-        f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(10, 0))
-        tk.Label(f, text="记忆", font=self.font_lbl).pack(side="left")
-        self._lbl_mem = tk.Label(f, text="0", anchor="w", font=self.font_mem, fg="gray")
-        self._lbl_mem.pack(side="left", fill="x", expand=True, padx=(4, 0))
-        f = tk.Frame(self)
-        f.pack(fill="x", padx=pad, pady=(2, 0))
-        for op, txt in self.MEM_OPS:
-            b = tk.Button(f, text=txt, font=self.font_lbl, relief="flat", bd=1, takefocus=0,
-                          command=lambda o=op: self._mem_op(o))
-            b.pack(side="left", fill="x", expand=True, padx=1)
 
         self._build_bit_area(base)
 
@@ -976,39 +983,18 @@ class CalcFrame(tk.Frame):
         self.focus_set()
 
     def _on_shift(self, event=None):
-        i = self._cmb_shift.current()
-        if i >= 0:
-            self.c.set_shift_mode(self.SHIFT_VALS[i])
+        mode = self._shift_var.get()
+        if mode:
+            self.c.set_shift_mode(mode)
             self.refresh()
-        self.focus_set()
-
-    # 记忆功能：单槽存储，按当前位宽截断
-    def _mem_op(self, op):
-        c = self.c
-        m = c.mask()
-        if op == "mc":
-            self.mem = 0
-        elif op == "mr":
-            if c.error:
-                c.clear_all()
-            c.value = self.mem & m
-            c.typing = False
-        elif op == "ms":
-            self.mem = c.value & m
-        elif op == "m+":
-            self.mem = (self.mem + c.value) & m
-        elif op == "m-":
-            self.mem = (self.mem - c.value) & m
-        self.refresh()
         self.focus_set()
 
     def press(self, kid):
         c = self.c
         if kid == "clear":
-            if c.value == 0:
-                c.clear_all()
-            else:
-                c.clear_entry()
+            c.clear_all()
+        elif kid == "ce":
+            c.clear_entry()
         elif kid == "back":
             c.backspace()
         elif kid == "neg":
@@ -1106,15 +1092,8 @@ class CalcFrame(tk.Frame):
         for d, b in self._digit_btn.items():
             b.configure(state="normal" if d < c.radix else "disabled")
 
-        self._btn_clear.configure(text="C" if c.value == 0 else "CE")
-
-        mem = self.mem & c.mask()
-        self._lbl_mem.configure(text=c.format_in(mem, c.radix),
-                                fg=CALC_ACCENT if mem else "gray")
-
-        for i, mode in enumerate(self.SHIFT_VALS):
-            if mode == c.shift_mode and self._cmb_shift.current() != i:
-                self._cmb_shift.current(i)
+        if self._shift_var.get() != c.shift_mode:
+            self._shift_var.set(c.shift_mode)
 
 
 class SerialTool(tk.Tk):
