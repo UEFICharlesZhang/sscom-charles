@@ -254,6 +254,10 @@ class TermScreen(object):
 
     _ANSI = re.compile(r"^\[([?]*)([\d;]*)([A-Za-z~])")
 
+    # 屏幕窗口高度：缓冲区只增不减，但 CUP/CUU/CUD 的行号是相对"屏幕"的，
+    # 也就是最后 ScreenRows 行；更早的行属于回滚区
+    ScreenRows = 50
+
     def __init__(self):
         self.rows = []
         self.cur = []
@@ -268,6 +272,18 @@ class TermScreen(object):
         self.Row = 0
         self.Col = 0
         self.attr = 0
+
+    def _base(self):
+        return max(0, len(self.rows) - self.ScreenRows)
+
+    def ClearScreen(self):
+        """ED2：只清屏幕窗口，保留回滚区，光标不动（SGR 属性也不动）。"""
+        b = self._base()
+        for r in range(b, len(self.rows)):
+            self.rows[r] = []
+        while len(self.rows) > self.Row + 1:
+            self.rows.pop()
+        self._ensure_row()
 
     def _ensure_row(self):
         while len(self.rows) <= self.Row:
@@ -370,14 +386,19 @@ class TermScreen(object):
         cmd = m.group(3)[0]
 
         if cmd == "H":
-            self.Row = max(0, (self._p(ps[0], 1) if len(ps) > 0 else 1) - 1)
-            self.Col = max(0, (self._p(ps[1], 1) if len(ps) > 1 else 1) - 1)
+            hr = self._p(ps[0], 1) if len(ps) > 0 else 1
+            hc = self._p(ps[1], 1) if len(ps) > 1 else 1
+            hr = max(1, hr)
+            hc = max(1, hc)
+            self.Row = self._base() + min(hr - 1, self.ScreenRows - 1)
+            self.Col = hc - 1
             self._ensure_row()
         elif cmd == "A":
-            self.Row = max(0, self.Row - (self._p(ps[0], 1) if ps else 1))
+            self.Row = max(self._base(), self.Row - (self._p(ps[0], 1) if ps else 1))
             self._ensure_row()
         elif cmd == "B":
-            self.Row += (self._p(ps[0], 1) if ps else 1)
+            self.Row = min(self.Row + (self._p(ps[0], 1) if ps else 1),
+                            self._base() + self.ScreenRows - 1)
             self._ensure_row()
         elif cmd == "C":
             self.Col += (self._p(ps[0], 1) if ps else 1)
@@ -385,8 +406,10 @@ class TermScreen(object):
             self.Col = max(0, self.Col - (self._p(ps[0], 1) if ps else 1))
         elif cmd == "J":
             j = self._p(ps[0], 0) if ps else 0
-            if j in (2, 3):
+            if j == 3:
                 self.Clear()
+            elif j == 2:
+                self.ClearScreen()
             elif j == 0:
                 self._ensure_row()
                 self._break_wide(self.Col)      # 光标落在双宽字符后半格时，先补空格

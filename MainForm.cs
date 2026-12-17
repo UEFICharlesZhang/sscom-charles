@@ -1481,6 +1481,12 @@ namespace SerialAssist
             catch { return AsciiFs; }
         }
 
+        // 屏幕窗口高度：缓冲区只增不减，但 CUP/CUU/CUD 的行号是相对"屏幕"的，
+        // 也就是最后 ScreenRows 行；更早的行属于回滚区
+        public int ScreenRows = 50;
+
+        private int Base() { return Math.Max(0, rows.Count - ScreenRows); }
+
         public TermScreen() { Clear(); }
 
         public void Clear()
@@ -1489,6 +1495,15 @@ namespace SerialAssist
             cur = new System.Collections.Generic.List<Cell>();
             rows.Add(cur);
             Row = 0; Col = 0; attr = 0;
+        }
+
+        // ED2：只清屏幕窗口，保留回滚区，光标不动（SGR 属性也不动）
+        public void ClearScreen()
+        {
+            int b = Base();
+            for (int r = b; r < rows.Count; r++) rows[r].Clear();
+            while (rows.Count > Row + 1) rows.RemoveAt(rows.Count - 1);
+            EnsureRow();
         }
 
         private void EnsureRow()
@@ -1672,18 +1687,25 @@ namespace SerialAssist
             switch (cmd)
             {
                 case 'H':
-                    Row = Math.Max(0, (ps.Length > 0 ? P(ps[0], 1) : 1) - 1);
-                    Col = Math.Max(0, (ps.Length > 1 ? P(ps[1], 1) : 1) - 1);
-                    EnsureRow();
-                    break;
-                case 'A': Row = Math.Max(0, Row - (ps.Length > 0 ? P(ps[0], 1) : 1)); EnsureRow(); break;
-                case 'B': Row += (ps.Length > 0 ? P(ps[0], 1) : 1); EnsureRow(); break;
+                    {
+                        int hr = ps.Length > 0 ? P(ps[0], 1) : 1;
+                        int hc = ps.Length > 1 ? P(ps[1], 1) : 1;
+                        if (hr < 1) hr = 1;
+                        if (hc < 1) hc = 1;
+                        Row = Base() + Math.Min(hr - 1, ScreenRows - 1);
+                        Col = hc - 1;
+                        EnsureRow();
+                        break;
+                    }
+                case 'A': Row = Math.Max(Base(), Row - (ps.Length > 0 ? P(ps[0], 1) : 1)); EnsureRow(); break;
+                case 'B': Row = Math.Min(Row + (ps.Length > 0 ? P(ps[0], 1) : 1), Base() + ScreenRows - 1); EnsureRow(); break;
                 case 'C': Col += (ps.Length > 0 ? P(ps[0], 1) : 1); break;
                 case 'D': Col = Math.Max(0, Col - (ps.Length > 0 ? P(ps[0], 1) : 1)); break;
                 case 'J':
                     {
                         int j = ps.Length > 0 ? P(ps[0], 0) : 0;
-                        if (j == 2 || j == 3) Clear();
+                        if (j == 3) Clear();
+                        else if (j == 2) ClearScreen();
                         else if (j == 0)
                         {
                             EnsureRow();
