@@ -13,6 +13,7 @@ Windows 串口 + SSH 二合一终端工具。
   HEX 显示、时间戳（行首，绝对/高精度两种格式）
 - **日志**：勾选即记、保存目录可选、连接成功自动回写 ~/.ssh/config
 - **程序员计算器**：嵌在控制区和接收区之间的嵌入式面板（不弹窗），四进制 + 位运算 + 64 位位图
+- **NES 模拟器**：「工具 → Try it !」打开，嵌在控制区和接收区之间；内置演示 ROM + 可加载 `.nes`，带 APU 声音
 - 单文件 exe（SSH.NET 库嵌入资源），像素马里奥图标
 
 ## 编译
@@ -33,6 +34,8 @@ build.bat
 |------|------|
 | `MainForm.cs` | 全部源码（MainForm 界面逻辑 + TermScreen 终端模型 + Program 入口） |
 | `ProgCalc.cs` | 程序员计算器（ProgCalc 内核 + CalcPanel 界面） |
+| `NesPanel.cs` | NES 模拟器区域（NesScreen / WaveOutPlayer / NesPanel，内嵌演示 ROM） |
+| `nescore/` | vendored 的 EmuNes NesCore 源码（MIT），已做 C# 5 兼容，附 `LICENSE` |
 | `build.bat` | 编译脚本 |
 | `Renci.SshNet.dll` | SSH.NET 2020.0.1（编译期引用，运行时从 exe 内嵌资源加载） |
 | `app.ico` | 程序图标 |
@@ -259,6 +262,39 @@ SSH.NET 路径同样显式写 UTF-8 字节。串口仍是 GBK。
 - `=` 不重复上一次运算；`C` 全部清除，`CE` 只清当前输入（和原版一样是两个独立按钮）
 
 键盘：数字 / `A-F`、`+ - * / %`、`& | ^ ~`、`<` `>`、`=`、回车、Backspace、Delete、Esc。
+
+### NES 模拟器（Try it !）
+
+左侧「工具 → Try it !」按钮打开，**嵌在控制区和接收区之间**（和计算器同一个位置，两者可以同时开着），
+再点一次收起。模拟器有焦点时按键只进手柄，不会漏到终端。
+
+| 项 | 说明 |
+|------|------|
+| ROM | 内置一个演示 ROM（色带背景 + 8 个精灵 + 方波旋律），也可以「打开 ROM...」加载自己的 `.nes` 文件；**不内置任何商业 ROM** |
+| mapper | 实测过 NROM(0) / MMC1(1) / UxROM(2) / CNROM(3) / MMC3(4)；Windows 版还能用 NesCore 自带的其它 mapper |
+| 画面 | 256×240，最近邻放大 2 倍 |
+| 声音 | 2A03 APU（方波 ×2 / 三角波 / 噪声 / DMC），「静音」按钮一键关掉 |
+| 手柄 | 方向键 = 十字键，`X` = A，`Z` = B，`Enter` = Start，`Shift` = Select |
+
+两个平台的内核不同：
+
+- **Windows**：直接复用开源的 [EmuNes](https://github.com/colinvella/EmuNes) 的 `NesCore`（MIT 许可），
+  源码放在 `nescore/`（已从 C# 6 降到 C# 5，好让 `build.bat` 用系统自带的 csc 编译），许可证文本一并保留。
+  音频输出没有用 NesCore 原本依赖的 NAudio，改成自己用 Win32 `waveOut` 直接播。
+  顺手修了 NesCore 的一个 MMC3 缺陷：上电时 CHR bank 寄存器没初始化，游戏在第一次写 `$8000` 之前
+  整个 `$0000-$1FFF` 都映射到 CHR 的第 0 个 1K bank，画面是一片错位的图块。
+- **Linux**：`linux/serial_tool.py` 里自带一套纯标准库实现（CPU / PPU / APU / mapper），
+  不引入任何第三方依赖，单文件体积不变。
+
+已知限制：
+
+- MMC3 的 IRQ / A12 时序是近似实现，blargg 的 `mmc3_1` / `mmc3_5` 这类专门折腾时序的测试 ROM 过不了
+  （Windows 版停在 `Failed #2`，Linux 版停在 `Failed #3`）；普通 MMC3 游戏不受影响
+- Linux 版是纯 Python，大约 30 fps（Windows 版 60 fps）；声音按实际帧率重采样，
+  和画面一起慢但不会断断续续
+- Linux 版的声音走系统自带的 `aplay` / `paplay` / `ffplay`，三个都没有时静音运行
+- Linux 版只实现了上面这 5 种 mapper，其它 mapper 的 ROM 会加载失败；
+  Windows 版直接用 NesCore 自带的 mapper 表，覆盖面更广（未实测）
 
 ### 复制 / 粘贴
 

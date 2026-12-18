@@ -12,3 +12,7 @@ linux/dist/
 linux/fonts/
 linux/*.spec
 linux/__pycache__/
+
+# python 字节码缓存
+__pycache__/
+*.pyc

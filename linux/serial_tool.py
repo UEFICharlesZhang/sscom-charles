@@ -18,6 +18,7 @@ Charles 的串口调试小助手 —— Linux 版（单文件，零第三方依�
     python3 serial_tool.py
 """
 
+import array
 import base64
 import codecs
 import fcntl
@@ -53,7 +54,7 @@ except ImportError:
 
 # 标题里带版本号，方便同时开多个窗口时区分；发版时记得同步改这里。
 # 标题由窗口管理器绘制，必须保持纯 ASCII（缺中文字体的环境会显示成方块）
-APP_VERSION = "1.1.7"
+APP_VERSION = "1.1.8"
 APP_TITLE = "Charles Serial Tool v" + APP_VERSION
 
 # 弹窗标题同样由窗口管理器绘制（不共享本进程的 fontconfig），统一用纯 ASCII
@@ -949,11 +950,10 @@ class CalcFrame(tk.Frame):
         # 操作区三栏（位宽 / 位运算 / 键盘）作为一个整体，在分隔线和位图之间垂直居中
         grp = tk.Frame(self)
         grp.pack(fill="both", expand=True, padx=pad, pady=(self.BLOCK_GAP, 0))
-        grp.columnconfigure(0, weight=1)
-        grp.rowconfigure(0, weight=1)
-        grp.rowconfigure(2, weight=1)
         inner = tk.Frame(grp)
-        inner.grid(row=1, column=0, sticky="we")     # 上下留白相等 → 整体垂直居中
+        # expand=True + fill="x"：横向撑满（左右边缘和上面各区块对齐），
+        # 纵向在剩余空间里居中 —— 上下留白最多差 1 px
+        inner.pack(fill="x", expand=True)
 
         # 位宽：点击切换（和原版的 ProgWordSizeButton 一样）
         f = tk.Frame(inner)
@@ -1004,8 +1004,11 @@ class CalcFrame(tk.Frame):
                 b = tk.Button(f, text=self.KEY_TEXT.get(kid, kid), font=self.font_key,
                               relief="flat", bd=1, takefocus=0,
                               command=lambda k=kid: self.press(k))
+                # 最后一行下面不留 1 px：否则键盘的「视觉下边缘」比框架低 1 px，
+                # 三栏整体垂直居中时会差出 2 px
                 b.grid(row=r, column=c, columnspan=span, sticky="nsew",
-                       padx=(0 if c == 0 else 1, 0 if c + span == 5 else 1), pady=1)
+                       padx=(0 if c == 0 else 1, 0 if c + span == 5 else 1),
+                       pady=(1, 0 if r == 5 else 1))
                 if kid == "clear":
                     self._btn_clear = b
                 elif kid == "ce":
@@ -1252,6 +1255,2184 @@ class CalcFrame(tk.Frame):
             self._shift_var.set(c.shift_mode)
 
 
+
+
+# ==================================================================
+# NES 模拟器内核（纯标准库）
+# ==================================================================
+NES_W, NES_H = 256, 240
+
+# 2C02 调色板（64 色）
+NES_PALETTE = [
+    (84, 84, 84), (0, 30, 116), (8, 16, 144), (48, 0, 136),
+    (68, 0, 100), (92, 0, 48), (84, 4, 0), (60, 24, 0),
+    (32, 42, 0), (8, 58, 0), (0, 64, 0), (0, 60, 0),
+    (0, 50, 60), (0, 0, 0), (0, 0, 0), (0, 0, 0),
+    (152, 150, 152), (8, 76, 196), (48, 50, 236), (92, 30, 228),
+    (136, 20, 176), (160, 20, 100), (152, 34, 32), (120, 60, 0),
+    (84, 90, 0), (40, 114, 0), (8, 124, 0), (0, 118, 40),
+    (0, 102, 120), (0, 0, 0), (0, 0, 0), (0, 0, 0),
+    (236, 238, 236), (76, 154, 236), (120, 124, 236), (176, 98, 236),
+    (228, 84, 236), (236, 88, 180), (236, 106, 100), (212, 136, 32),
+    (160, 170, 0), (116, 196, 0), (76, 208, 32), (56, 204, 108),
+    (56, 180, 204), (60, 60, 60), (0, 0, 0), (0, 0, 0),
+    (236, 238, 236), (168, 204, 236), (188, 188, 236), (212, 178, 236),
+    (236, 174, 236), (236, 174, 212), (236, 180, 176), (228, 196, 144),
+    (204, 210, 120), (180, 222, 120), (168, 226, 144), (152, 226, 180),
+    (160, 214, 228), (160, 162, 160), (0, 0, 0), (0, 0, 0),
+]
+
+
+class Cart(object):
+    """iNES 卡带 + mapper。"""
+
+    def __init__(self, data):
+        if len(data) < 16 or data[0:4] != b"NES\x1a":
+            raise ValueError("不是 iNES 格式的 ROM（文件头不是 NES\\x1a）")
+        prg_banks = data[4]
+        chr_banks = data[5]
+        flags6 = data[6]
+        flags7 = data[7]
+        self.mapper = (flags6 >> 4) | (flags7 & 0xF0)
+        self.mirror = 1 if (flags6 & 1) else 0      # 1 = 垂直镜像，0 = 水平镜像
+        off = 16 + (512 if (flags6 & 4) else 0)     # 跳过 trainer
+        prg_size = prg_banks * 16384
+        self.prg = bytearray(data[off:off + prg_size])
+        if len(self.prg) < prg_size:
+            self.prg.extend(b"\x00" * (prg_size - len(self.prg)))
+        off += prg_size
+        self.chr_rom = chr_banks > 0
+        if self.chr_rom:
+            self.chr = bytearray(data[off:off + chr_banks * 8192])
+            if len(self.chr) < chr_banks * 8192:
+                self.chr.extend(b"\x00" * (chr_banks * 8192 - len(self.chr)))
+        else:
+            self.chr = bytearray(8192)              # CHR RAM
+        self.prg_ram = bytearray(8192)
+        self.prg_banks = max(1, prg_banks)
+        self.irq = False
+
+        # MMC1
+        self._sr = 0
+        self._cnt = 0
+        self._m1_ctrl = 0x0C
+        self._m1_chr0 = 0
+        self._m1_chr1 = 0
+        self._m1_prg = 0
+        # UxROM / CNROM
+        self._bank = 0
+        # MMC3
+        self._m3_sel = 0
+        self._m3_regs = [0, 1, 2, 3, 4, 5, 6, 7]
+        self._m3_irq_latch = 0
+        self._m3_irq_cnt = 0
+        self._m3_irq_en = False
+        self._m3_irq_pend = False
+
+    # ---- 镜像 ----
+    def nt(self, addr):
+        a = addr & 0x0FFF
+        if self.mirror == 1:
+            return (a >> 10) & 1
+        return (a >> 11) & 1
+
+    # ---- CPU 侧 ----
+    def cpu_read(self, a):
+        m = self.mapper
+        if a < 0x6000:
+            return 0
+        if a < 0x8000:
+            return self.prg_ram[a - 0x6000]
+        if m == 1:
+            return self.prg[self._m1_prg_off(a)]
+        if m == 2:
+            if a < 0xC000:
+                return self.prg[(self._bank & 0x0F) * 16384 + (a & 0x3FFF)]
+            return self.prg[(self.prg_banks - 1) * 16384 + (a & 0x3FFF)]
+        if m == 4:
+            return self.prg[self._m3_prg_off(a)]
+        # NROM / CNROM
+        if self.prg_banks == 1:
+            return self.prg[a & 0x3FFF]
+        return self.prg[a & 0x7FFF]
+
+    def cpu_write(self, a, v):
+        m = self.mapper
+        if a < 0x6000:
+            return
+        if a < 0x8000:
+            self.prg_ram[a - 0x6000] = v
+            return
+        if m == 1:
+            if v & 0x80:
+                self._sr = 0
+                self._cnt = 0
+                self._m1_ctrl |= 0x0C
+                return
+            self._sr |= (v & 1) << self._cnt
+            self._cnt += 1
+            if self._cnt < 5:
+                return
+            t = (a >> 13) & 3
+            val = self._sr
+            self._sr = 0
+            self._cnt = 0
+            if t == 0:
+                self._m1_ctrl = val
+                self.mirror = 1 if (val & 3) == 2 else 0
+            elif t == 1:
+                self._m1_chr0 = val
+            elif t == 2:
+                self._m1_chr1 = val
+            else:
+                self._m1_prg = val
+        elif m == 2:
+            self._bank = v & 0x0F
+        elif m == 3:
+            self._bank = v & 0x03
+        elif m == 4:
+            if a < 0xA000:
+                if a & 1:
+                    self._m3_regs[self._m3_sel & 7] = v
+                else:
+                    self._m3_sel = v
+            elif a < 0xC000:
+                if a & 1:
+                    pass
+                else:
+                    self.mirror = 0 if (v & 1) else 1
+            elif a < 0xE000:
+                if a & 1:
+                    self._m3_irq_cnt = 0
+                else:
+                    self._m3_irq_latch = v
+            else:
+                if a & 1:
+                    self._m3_irq_en = True
+                else:
+                    self._m3_irq_en = False
+                    self._m3_irq_pend = False
+
+    # MMC1：返回 PRG 偏移
+    def _m1_prg_off(self, a):
+        mode = (self._m1_ctrl >> 2) & 3
+        bank = self._m1_prg & 0x0F
+        n = self.prg_banks
+        if mode in (0, 1):                      # 32 KB 切换
+            b = (bank >> 1) % max(1, n // 2)
+            return (b * 32768 + (a & 0x7FFF)) % len(self.prg)
+        if mode == 2:                           # 第一块固定在 0
+            if a < 0xC000:
+                return a & 0x3FFF
+            return ((bank % n) * 16384 + (a & 0x3FFF)) % len(self.prg)
+        # mode 3：最后一块固定
+        if a >= 0xC000:
+            return ((n - 1) * 16384 + (a & 0x3FFF)) % len(self.prg)
+        return ((bank % n) * 16384 + (a & 0x3FFF)) % len(self.prg)
+
+    # MMC3：返回 PRG 偏移
+    def _m3_prg_off(self, a):
+        r = self._m3_regs
+        last = self.prg_banks * 2 - 1
+        if a < 0xA000:
+            b = r[6] if not (self._m3_sel & 0x40) else last - 1
+        elif a < 0xC000:
+            b = r[7]
+        elif a < 0xE000:
+            b = last - 1 if not (self._m3_sel & 0x40) else r[6]
+        else:
+            b = last
+        return (b & (self.prg_banks * 2 - 1)) * 8192 + (a & 0x1FFF)
+
+    # MMC3：返回 CHR 偏移
+    def _m3_chr_off(self, a):
+        r = self._m3_regs
+        a &= 0x1FFF
+        if not (self._m3_sel & 0x80):
+            if a < 0x0800:
+                return (r[0] & 0xFE) * 1024 + a
+            if a < 0x1000:
+                return (r[1] & 0xFE) * 1024 + (a & 0x07FF)
+            if a < 0x1400:
+                return r[2] * 1024 + (a & 0x03FF)
+            if a < 0x1800:
+                return r[3] * 1024 + (a & 0x03FF)
+            if a < 0x1C00:
+                return r[4] * 1024 + (a & 0x03FF)
+            return r[5] * 1024 + (a & 0x03FF)
+        if a < 0x0400:
+            return r[2] * 1024 + a
+        if a < 0x0800:
+            return r[3] * 1024 + (a & 0x03FF)
+        if a < 0x0C00:
+            return r[4] * 1024 + (a & 0x03FF)
+        if a < 0x1000:
+            return r[5] * 1024 + (a & 0x03FF)
+        if a < 0x1800:
+            return (r[0] & 0xFE) * 1024 + (a & 0x07FF)
+        return (r[1] & 0xFE) * 1024 + (a & 0x07FF)
+
+    # ---- PPU 侧 ----
+    def ppu_read(self, a):
+        a &= 0x3FFF
+        if a < 0x2000:
+            if self.mapper == 1:
+                return self.chr[self._m1_chr_off(a)]
+            if self.mapper == 3:
+                return self.chr[(self._bank * 8192 + a) % len(self.chr)]
+            if self.mapper == 4:
+                return self.chr[self._m3_chr_off(a) % len(self.chr)]
+            return self.chr[a % len(self.chr)]
+        return 0
+
+    def ppu_write(self, a, v):
+        a &= 0x3FFF
+        if a < 0x2000:
+            if not self.chr_rom:
+                self.chr[a % len(self.chr)] = v
+        return
+
+    # MMC1：返回 CHR 偏移
+    def _m1_chr_off(self, a):
+        a &= 0x1FFF
+        n = len(self.chr) // 1024
+        if not (self._m1_ctrl & 0x10):          # 8 KB 切换
+            b = (self._m1_chr0 >> 1) % max(1, n // 8)
+            return (b * 8192 + a) % len(self.chr)
+        if a < 0x1000:
+            return (self._m1_chr0 % max(1, n // 4)) * 4096 + a
+        return (self._m1_chr1 % max(1, n // 4)) * 4096 + (a & 0x0FFF)
+
+    # ---- 每条可见扫描线结束时调用（MMC3 的 IRQ 计数）----
+    def scanline_tick(self):
+        if self.mapper != 4:
+            return
+        if self._m3_irq_cnt == 0:
+            self._m3_irq_cnt = self._m3_irq_latch
+            if self._m3_irq_en and not self._m3_irq_pend:
+                self._m3_irq_pend = True
+                self.irq = True
+        else:
+            self._m3_irq_cnt -= 1
+
+    def irq_ack(self):
+        self.irq = False
+
+
+# ---------------------------------------------------------------- 6502
+IMP, ACC, IMM, ZP, ZPX, ZPY, ABS, ABX, ABY, IND, IZX, IZY, REL = range(13)
+_MODES = {"IMP": IMP, "ACC": ACC, "IMM": IMM, "ZP": ZP, "ZPX": ZPX, "ZPY": ZPY,
+          "ABS": ABS, "ABX": ABX, "ABY": ABY, "IND": IND, "IZX": IZX,
+          "IZY": IZY, "REL": REL}
+
+# 助记符 / 寻址模式 / 基础周期数。表里同时包含常用非官方指令，
+# 周期数与 nestest 逐条一致。
+_OPDATA = """
+00 BRK IMP 7
+01 ORA IZX 6
+05 ORA ZP 3
+06 ASL ZP 5
+08 PHP IMP 3
+09 ORA IMM 2
+0A ASL ACC 2
+0D ORA ABS 4
+0E ASL ABS 6
+10 BPL REL 2
+11 ORA IZY 5
+15 ORA ZPX 4
+16 ASL ZPX 6
+18 CLC IMP 2
+19 ORA ABY 4
+1D ORA ABX 4
+1E ASL ABX 7
+20 JSR ABS 6
+21 AND IZX 6
+24 BIT ZP 3
+25 AND ZP 3
+26 ROL ZP 5
+28 PLP IMP 4
+29 AND IMM 2
+2A ROL ACC 2
+2C BIT ABS 4
+2D AND ABS 4
+2E ROL ABS 6
+30 BMI REL 2
+31 AND IZY 5
+35 AND ZPX 4
+36 ROL ZPX 6
+38 SEC IMP 2
+39 AND ABY 4
+3D AND ABX 4
+3E ROL ABX 7
+40 RTI IMP 6
+41 EOR IZX 6
+45 EOR ZP 3
+46 LSR ZP 5
+48 PHA IMP 3
+49 EOR IMM 2
+4A LSR ACC 2
+4C JMP ABS 3
+4D EOR ABS 4
+4E LSR ABS 6
+50 BVC REL 2
+51 EOR IZY 5
+55 EOR ZPX 4
+56 LSR ZPX 6
+58 CLI IMP 2
+59 EOR ABY 4
+5D EOR ABX 4
+5E LSR ABX 7
+60 RTS IMP 6
+61 ADC IZX 6
+65 ADC ZP 3
+66 ROR ZP 5
+68 PLA IMP 4
+69 ADC IMM 2
+6A ROR ACC 2
+6C JMP IND 5
+6D ADC ABS 4
+6E ROR ABS 6
+70 BVS REL 2
+71 ADC IZY 5
+75 ADC ZPX 4
+76 ROR ZPX 6
+78 SEI IMP 2
+79 ADC ABY 4
+7D ADC ABX 4
+7E ROR ABX 7
+81 STA IZX 6
+84 STY ZP 3
+85 STA ZP 3
+86 STX ZP 3
+88 DEY IMP 2
+8A TXA IMP 2
+8C STY ABS 4
+8D STA ABS 4
+8E STX ABS 4
+90 BCC REL 2
+91 STA IZY 6
+94 STY ZPX 4
+95 STA ZPX 4
+96 STX ZPY 4
+98 TYA IMP 2
+99 STA ABY 5
+9A TXS IMP 2
+9D STA ABX 5
+A0 LDY IMM 2
+A1 LDA IZX 6
+A2 LDX IMM 2
+A4 LDY ZP 3
+A5 LDA ZP 3
+A6 LDX ZP 3
+A8 TAY IMP 2
+A9 LDA IMM 2
+AA TAX IMP 2
+BA TSX IMP 2
+AC LDY ABS 4
+AD LDA ABS 4
+AE LDX ABS 4
+B0 BCS REL 2
+B1 LDA IZY 5
+B4 LDY ZPX 4
+B5 LDA ZPX 4
+B6 LDX ZPY 4
+B8 CLV IMP 2
+B9 LDA ABY 4
+BC LDY ABX 4
+BD LDA ABX 4
+BE LDX ABY 4
+C0 CPY IMM 2
+C1 CMP IZX 6
+C4 CPY ZP 3
+C5 CMP ZP 3
+C6 DEC ZP 5
+C8 INY IMP 2
+C9 CMP IMM 2
+CA DEX IMP 2
+CC CPY ABS 4
+CD CMP ABS 4
+CE DEC ABS 6
+D0 BNE REL 2
+D1 CMP IZY 5
+D5 CMP ZPX 4
+D6 DEC ZPX 6
+D8 CLD IMP 2
+D9 CMP ABY 4
+DD CMP ABX 4
+DE DEC ABX 7
+E0 CPX IMM 2
+E1 SBC IZX 6
+E4 CPX ZP 3
+E5 SBC ZP 3
+E6 INC ZP 5
+E8 INX IMP 2
+E9 SBC IMM 2
+EA NOP IMP 2
+EC CPX ABS 4
+ED SBC ABS 4
+EE INC ABS 6
+F0 BEQ REL 2
+F1 SBC IZY 5
+F5 SBC ZPX 4
+F6 INC ZPX 6
+F8 SED IMP 2
+F9 SBC ABY 4
+FD SBC ABX 4
+FE INC ABX 7
+"""
+
+_OPDATA_UNOFFICIAL = """
+03 SLO IZX 8
+04 NOP ZP 3
+07 SLO ZP 5
+0B ANC IMM 2
+0C NOP ABS 4
+0F SLO ABS 6
+13 SLO IZY 8
+14 NOP ZPX 4
+17 SLO ZPX 6
+1A NOP IMP 2
+1B SLO ABY 7
+1C NOP ABX 4
+1F SLO ABX 7
+23 RLA IZX 8
+27 RLA ZP 5
+2B ANC IMM 2
+2F RLA ABS 6
+33 RLA IZY 8
+34 NOP ZPX 4
+37 RLA ZPX 6
+3A NOP IMP 2
+3B RLA ABY 7
+3C NOP ABX 4
+3F RLA ABX 7
+43 SRE IZX 8
+44 NOP ZP 3
+47 SRE ZP 5
+4B ALR IMM 2
+4F SRE ABS 6
+53 SRE IZY 8
+54 NOP ZPX 4
+57 SRE ZPX 6
+5A NOP IMP 2
+5B SRE ABY 7
+5C NOP ABX 4
+5F SRE ABX 7
+63 RRA IZX 8
+64 NOP ZP 3
+67 RRA ZP 5
+6B ARR IMM 2
+6F RRA ABS 6
+73 RRA IZY 8
+74 NOP ZPX 4
+77 RRA ZPX 6
+7A NOP IMP 2
+7B RRA ABY 7
+7C NOP ABX 4
+7F RRA ABX 7
+80 NOP IMM 2
+82 NOP IMM 2
+83 SAX IZX 6
+87 SAX ZP 3
+89 NOP IMM 2
+8F SAX ABS 4
+97 SAX ZPY 4
+A3 LAX IZX 6
+A7 LAX ZP 3
+AB LAX IMM 2
+AF LAX ABS 4
+B3 LAX IZY 5
+B7 LAX ZPY 4
+BF LAX ABY 4
+C3 DCP IZX 8
+C7 DCP ZP 5
+CB AXS IMM 2
+CF DCP ABS 6
+C2 NOP IMM 2
+D3 DCP IZY 8
+D4 NOP ZPX 4
+D7 DCP ZPX 6
+DA NOP IMP 2
+DB DCP ABY 7
+DC NOP ABX 4
+DF DCP ABX 7
+E3 ISC IZX 8
+E2 NOP IMM 2
+E7 ISC ZP 5
+EB SBC IMM 2
+EF ISC ABS 6
+F3 ISC IZY 8
+F4 NOP ZPX 4
+F7 ISC ZPX 6
+FA NOP IMP 2
+FB ISC ABY 7
+FC NOP ABX 4
+FF ISC ABX 7
+"""
+
+OPTAB = [None] * 256
+for _line in (_OPDATA + _OPDATA_UNOFFICIAL).splitlines():
+    _p = _line.split()
+    if len(_p) == 4:
+        OPTAB[int(_p[0], 16)] = (_p[1], _MODES[_p[2]], int(_p[3]))
+
+# 只读 / 只写 / 读改写，用于决定是否加跨页周期
+_READ_OPS = set("LDA LDX LDY EOR AND ORA ADC SBC CMP CPX CPY BIT LAX NOP".split())
+_WRITE_OPS = set("STA STX STY SAX".split())
+_RMW_OPS = set("ASL LSR ROL ROR INC DEC SLO RLA SRE RRA DCP ISC".split())
+
+FLAG_C, FLAG_Z, FLAG_I, FLAG_D, FLAG_B, FLAG_U, FLAG_V, FLAG_N = (
+    0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80)
+
+
+class Cpu(object):
+    """6502（不含十进制模式，2A03 没有 BCD）。"""
+
+    def __init__(self, bus):
+        self.bus = bus
+        self.a = 0
+        self.x = 0
+        self.y = 0
+        self.sp = 0xFD
+        self.p = 0x24
+        self.pc = 0
+        self.cycles = 0
+        self.nmi_pending = False
+        self.irq_line = False
+
+    # ---- 总线 ----
+    def read(self, a):
+        return self.bus.cpu_read(a & 0xFFFF)
+
+    def write(self, a, v):
+        self.bus.cpu_write(a & 0xFFFF, v & 0xFF)
+
+    # ---- 标志 ----
+    def _set(self, flag, on):
+        if on:
+            self.p |= flag
+        else:
+            self.p &= ~flag
+
+    def _nz(self, v):
+        v &= 0xFF
+        self._set(FLAG_Z, v == 0)
+        self._set(FLAG_N, v & 0x80)
+        return v
+
+    def _setc(self, on):
+        self._set(FLAG_C, on)
+
+    def _c(self):
+        return self.p & 1
+
+    def _push(self, v):
+        self.write(0x100 | self.sp, v)
+        self.sp = (self.sp - 1) & 0xFF
+
+    def _pull(self):
+        self.sp = (self.sp + 1) & 0xFF
+        return self.read(0x100 | self.sp)
+
+    # ---- 运算 ----
+    def _adc(self, v):
+        a = self.a
+        c = self.p & 1
+        r = a + v + c
+        self._setc(r > 0xFF)
+        self._set(FLAG_V, (~(a ^ v) & (a ^ r) & 0x80) != 0)
+        self.a = self._nz(r)
+
+    def _sbc(self, v):
+        self._adc(v ^ 0xFF)
+
+    def _cmp(self, reg, v):
+        self._setc(reg >= v)
+        self._nz(reg - v)
+
+    def _asl(self, v):
+        self._setc(v & 0x80)
+        return (v << 1) & 0xFF
+
+    def _lsr(self, v):
+        self._setc(v & 1)
+        return (v >> 1) & 0xFF
+
+    def _rol(self, v):
+        c = self.p & 1
+        self._setc(v & 0x80)
+        return ((v << 1) | c) & 0xFF
+
+    def _ror(self, v):
+        c = (self.p & 1) << 7
+        self._setc(v & 1)
+        return ((v >> 1) | c) & 0xFF
+
+    # ---- 取操作数地址 ----
+    def _operand(self, mode):
+        pc = self.pc
+        if mode == IMM:
+            self.pc = (pc + 1) & 0xFFFF
+            return pc, False
+        if mode == REL:
+            v = self.read(pc)
+            self.pc = (pc + 1) & 0xFFFF
+            return v, False
+        if mode == ZP:
+            v = self.read(pc)
+            self.pc = (pc + 1) & 0xFFFF
+            return v, False
+        if mode == ZPX or mode == ZPY:
+            v = self.read(pc)
+            self.pc = (pc + 1) & 0xFFFF
+            r = v + (self.x if mode == ZPX else self.y)
+            return r & 0xFF, False
+        if mode == ABS:
+            lo = self.read(pc)
+            hi = self.read(pc + 1)
+            self.pc = (pc + 2) & 0xFFFF
+            return lo | (hi << 8), False
+        if mode == ABX or mode == ABY:
+            lo = self.read(pc)
+            hi = self.read(pc + 1)
+            self.pc = (pc + 2) & 0xFFFF
+            base = lo | (hi << 8)
+            r = (base + (self.x if mode == ABX else self.y)) & 0xFFFF
+            return r, (base & 0xFF00) != (r & 0xFF00)
+        if mode == IND:
+            lo = self.read(pc)
+            hi = self.read(pc + 1)
+            self.pc = (pc + 2) & 0xFFFF
+            p = lo | (hi << 8)
+            pl = self.read(p)
+            ph = self.read((p & 0xFF00) | ((p + 1) & 0xFF))
+            return pl | (ph << 8), False
+        if mode == IZX:
+            z = (self.read(pc) + self.x) & 0xFF
+            self.pc = (pc + 1) & 0xFFFF
+            lo = self.read(z)
+            hi = self.read((z + 1) & 0xFF)
+            return lo | (hi << 8), False
+        # IZY
+        z = self.read(pc)
+        self.pc = (pc + 1) & 0xFFFF
+        lo = self.read(z)
+        hi = self.read((z + 1) & 0xFF)
+        base = lo | (hi << 8)
+        r = (base + self.y) & 0xFFFF
+        return r, (base & 0xFF00) != (r & 0xFF00)
+
+    # ---- 中断 ----
+    def _interrupt(self, vec, brk):
+        self._push(self.pc >> 8)
+        self._push(self.pc & 0xFF)
+        self._push((self.p | FLAG_U | (FLAG_B if brk else 0)) & 0xFF)
+        self.p |= FLAG_I
+        lo = self.read(vec)
+        hi = self.read(vec + 1)
+        self.pc = lo | (hi << 8)
+        return 7
+
+    # ---- 执行一条指令 ----
+    def step(self):
+        if self.nmi_pending:
+            self.nmi_pending = False
+            self.cycles += 7
+            return self._interrupt(0xFFFA, False)
+        if self.irq_line and not (self.p & FLAG_I):
+            self.cycles += 7
+            return self._interrupt(0xFFFE, False)
+
+        pc = self.pc
+        op = self.read(pc)
+        self.pc = (pc + 1) & 0xFFFF
+        ent = OPTAB[op]
+        if ent is None:
+            ent = ("NOP", IMP, 2)
+        name, mode, cyc = ent
+
+        addr = 0
+        crossed = False
+        if mode != IMP and mode != ACC:
+            addr, crossed = self._operand(mode)
+            if crossed and mode in (ABX, ABY, IZY):
+                if name in _READ_OPS or (mode == IZY and name in _WRITE_OPS):
+                    cyc += 1
+
+        self.cycles += cyc
+
+        if name in _READ_OPS and mode != IMP and mode != ACC:
+            v = self.read(addr)
+        elif name in _RMW_OPS and mode != ACC:
+            v = self.read(addr)
+        else:
+            v = 0
+
+        # ---- 传送 ----
+        if name == "LDA":
+            self.a = self._nz(v)
+        elif name == "LDX":
+            self.x = self._nz(v)
+        elif name == "LDY":
+            self.y = self._nz(v)
+        elif name == "STA":
+            self.write(addr, self.a)
+        elif name == "STX":
+            self.write(addr, self.x)
+        elif name == "STY":
+            self.write(addr, self.y)
+        elif name == "TAX":
+            self.x = self._nz(self.a)
+        elif name == "TAY":
+            self.y = self._nz(self.a)
+        elif name == "TXA":
+            self.a = self._nz(self.x)
+        elif name == "TYA":
+            self.a = self._nz(self.y)
+        elif name == "TSX":
+            self.x = self._nz(self.sp)
+        elif name == "TXS":
+            self.sp = self.x
+        elif name == "PHA":
+            self._push(self.a)
+        elif name == "PHP":
+            self._push(self.p | FLAG_B | FLAG_U)
+        elif name == "PLA":
+            self.a = self._nz(self._pull())
+        elif name == "PLP":
+            self.p = (self._pull() & ~FLAG_B) | FLAG_U
+
+        # ---- 逻辑 / 算术 ----
+        elif name == "AND":
+            self.a = self._nz(self.a & v)
+        elif name == "ORA":
+            self.a = self._nz(self.a | v)
+        elif name == "EOR":
+            self.a = self._nz(self.a ^ v)
+        elif name == "BIT":
+            self._set(FLAG_Z, (self.a & v) == 0)
+            self._set(FLAG_N, v & 0x80)
+            self._set(FLAG_V, v & 0x40)
+        elif name == "ADC":
+            self._adc(v)
+        elif name == "SBC":
+            self._sbc(v)
+        elif name == "CMP":
+            self._cmp(self.a, v)
+        elif name == "CPX":
+            self._cmp(self.x, v)
+        elif name == "CPY":
+            self._cmp(self.y, v)
+
+        # ---- 增减 ----
+        elif name == "INC":
+            self.write(addr, self._nz(v + 1))
+        elif name == "DEC":
+            self.write(addr, self._nz(v - 1))
+        elif name == "INX":
+            self.x = self._nz(self.x + 1)
+        elif name == "INY":
+            self.y = self._nz(self.y + 1)
+        elif name == "DEX":
+            self.x = self._nz(self.x - 1)
+        elif name == "DEY":
+            self.y = self._nz(self.y - 1)
+
+        # ---- 移位 ----
+        elif name == "ASL":
+            if mode == ACC:
+                self.a = self._nz(self._asl(self.a))
+            else:
+                self.write(addr, self._nz(self._asl(v)))
+        elif name == "LSR":
+            if mode == ACC:
+                self.a = self._nz(self._lsr(self.a))
+            else:
+                self.write(addr, self._nz(self._lsr(v)))
+        elif name == "ROL":
+            if mode == ACC:
+                self.a = self._nz(self._rol(self.a))
+            else:
+                self.write(addr, self._nz(self._rol(v)))
+        elif name == "ROR":
+            if mode == ACC:
+                self.a = self._nz(self._ror(self.a))
+            else:
+                self.write(addr, self._nz(self._ror(v)))
+
+        # ---- 标志 ----
+        elif name == "CLC":
+            self._setc(0)
+        elif name == "SEC":
+            self._setc(1)
+        elif name == "CLI":
+            self._set(FLAG_I, 0)
+        elif name == "SEI":
+            self._set(FLAG_I, 1)
+        elif name == "CLV":
+            self._set(FLAG_V, 0)
+        elif name == "CLD":
+            self._set(FLAG_D, 0)
+        elif name == "SED":
+            self._set(FLAG_D, 1)
+
+        # ---- 跳转 / 栈 ----
+        elif name == "JMP":
+            self.pc = addr
+        elif name == "JSR":
+            ret = (self.pc - 1) & 0xFFFF
+            self._push(ret >> 8)
+            self._push(ret & 0xFF)
+            self.pc = addr
+        elif name == "RTS":
+            lo = self._pull()
+            hi = self._pull()
+            self.pc = ((lo | (hi << 8)) + 1) & 0xFFFF
+        elif name == "RTI":
+            self.p = (self._pull() & ~FLAG_B) | FLAG_U
+            lo = self._pull()
+            hi = self._pull()
+            self.pc = lo | (hi << 8)
+        elif name == "BRK":
+            self.pc = (self.pc + 1) & 0xFFFF
+            self._interrupt(0xFFFE, True)
+
+        # ---- 条件跳转 ----
+        elif name in _BRANCHES:
+            p = self.p
+            if name == "BPL":
+                ok = not (p & FLAG_N)
+            elif name == "BMI":
+                ok = bool(p & FLAG_N)
+            elif name == "BVC":
+                ok = not (p & FLAG_V)
+            elif name == "BVS":
+                ok = bool(p & FLAG_V)
+            elif name == "BCC":
+                ok = not (p & FLAG_C)
+            elif name == "BCS":
+                ok = bool(p & FLAG_C)
+            elif name == "BNE":
+                ok = not (p & FLAG_Z)
+            else:
+                ok = bool(p & FLAG_Z)
+            if ok:
+                self.cycles += 1
+                old = self.pc
+                off = addr - 256 if addr > 127 else addr
+                self.pc = (old + off) & 0xFFFF
+                if (old & 0xFF00) != (self.pc & 0xFF00):
+                    self.cycles += 1
+
+        # ---- 非官方指令 ----
+        elif name == "LAX":
+            self.a = self.x = self._nz(v)
+        elif name == "SAX":
+            self.write(addr, self.a & self.x)
+        elif name == "SLO":
+            r = self._asl(v)
+            self.write(addr, r)
+            self.a = self._nz(self.a | r)
+        elif name == "RLA":
+            r = self._rol(v)
+            self.write(addr, r)
+            self.a = self._nz(self.a & r)
+        elif name == "SRE":
+            r = self._lsr(v)
+            self.write(addr, r)
+            self.a = self._nz(self.a ^ r)
+        elif name == "RRA":
+            r = self._ror(v)
+            self.write(addr, r)
+            self._adc(r)
+        elif name == "DCP":
+            r = (v - 1) & 0xFF
+            self.write(addr, r)
+            self._cmp(self.a, r)
+        elif name == "ISC":
+            r = (v + 1) & 0xFF
+            self.write(addr, r)
+            self._sbc(r)
+        elif name == "ANC":
+            self.a = self._nz(self.a & v)
+            self._setc(self.a & 0x80)
+        elif name == "ALR":
+            t = self.a & v
+            self._setc(t & 1)
+            self.a = self._nz(t >> 1)
+        elif name == "ARR":
+            t = self.a & v
+            r = ((t >> 1) | (self._c() << 7)) & 0xFF
+            self.a = self._nz(r)
+            self._setc(r & 0x40)
+            self._set(FLAG_V, ((r >> 6) ^ (r >> 5)) & 1)
+        elif name == "AXS":
+            t = self.a & self.x
+            self._setc(t >= v)
+            self.x = self._nz(t - v)
+        # NOP：什么都不做
+
+        return cyc
+
+    def reset(self, pc):
+        self.a = 0
+        self.x = 0
+        self.y = 0
+        self.sp = 0xFD
+        self.p = 0x24
+        self.pc = pc
+        self.cycles = 0
+        self.nmi_pending = False
+        self.irq_line = False
+
+
+_BRANCHES = set("BPL BMI BVC BVS BCC BCS BNE BEQ".split())
+
+
+class Ppu(object):
+    """2C02，按扫描线渲染（256x240）。"""
+
+    def __init__(self, nes):
+        self.nes = nes
+        self.cart = nes.cart
+        self.vram = bytearray(2048)
+        self.pal = bytearray(32)
+        self.oam = bytearray(256)
+        self.frame = bytearray(NES_W * NES_H)
+        self.ctrl = 0
+        self.mask = 0
+        self.status = 0
+        self.oamaddr = 0
+        self.v = 0
+        self.t = 0
+        self.fine_x = 0
+        self.w = 0
+        self.read_buf = 0
+        self.bg_idx = bytearray(NES_W)
+        self.sp_idx = bytearray(NES_W)
+        self.sp_pri = bytearray(NES_W)
+        self.sp_zero = bytearray(NES_W)
+
+    # ---- 显存 ----
+    def nt_read(self, a):
+        return self.vram[self.cart.nt(a) * 1024 + (a & 0x3FF)]
+
+    def nt_write(self, a, v):
+        self.vram[self.cart.nt(a) * 1024 + (a & 0x3FF)] = v
+
+    @staticmethod
+    def pal_index(a):
+        a &= 0x1F
+        if a in (0x10, 0x14, 0x18, 0x1C):
+            a -= 0x10
+        return a
+
+    def pal_read(self, a):
+        return self.pal[self.pal_index(a)]
+
+    def pal_write(self, a, v):
+        self.pal[self.pal_index(a)] = v & 0x3F
+
+    def chr_read(self, a):
+        return self.cart.ppu_read(a & 0x1FFF)
+
+    # ---- CPU 可见寄存器 ----
+    def reg_read(self, a):
+        r = a & 7
+        if r == 2:
+            v = (self.status & 0xE0) | (self.read_buf & 0x1F)
+            self.status &= ~0x80
+            self.w = 0
+            return v
+        if r == 4:
+            return self.oam[self.oamaddr]
+        if r == 7:
+            a2 = self.v & 0x3FFF
+            if a2 >= 0x3F00:
+                v = self.pal_read(a2)
+                self.read_buf = self.nt_read(a2 - 0x1000)
+            else:
+                v = self.read_buf
+                self.read_buf = self.nt_read(a2)
+            self.v = (self.v + (32 if (self.ctrl & 4) else 1)) & 0x7FFF
+            return v
+        return 0
+
+    def reg_write(self, a, v):
+        r = a & 7
+        v &= 0xFF
+        if r == 0:
+            self.ctrl = v
+            self.t = (self.t & ~0x0C00) | ((v & 3) << 10)
+            if (v & 0x80) and (self.status & 0x80):
+                self.nes.cpu.nmi_pending = True
+        elif r == 1:
+            self.mask = v
+        elif r == 3:
+            self.oamaddr = v
+        elif r == 4:
+            self.oam[self.oamaddr] = v
+            self.oamaddr = (self.oamaddr + 1) & 0xFF
+        elif r == 5:
+            if not self.w:
+                self.t = (self.t & ~0x001F) | (v >> 3)
+                self.fine_x = v & 7
+                self.w = 1
+            else:
+                self.t = (self.t & ~0x73E0) | ((v & 7) << 12) | ((v & 0xF8) << 2)
+                self.w = 0
+        elif r == 6:
+            if not self.w:
+                self.t = (self.t & 0x00FF) | ((v & 0x3F) << 8)
+                self.w = 1
+            else:
+                self.t = (self.t & 0xFF00) | v
+                self.v = self.t
+                self.w = 0
+        elif r == 7:
+            a2 = self.v & 0x3FFF
+            if a2 >= 0x3F00:
+                self.pal_write(a2, v)
+            elif a2 >= 0x2000:
+                self.nt_write(a2, v)
+            else:
+                self.cart.ppu_write(a2, v)
+            self.v = (self.v + (32 if (self.ctrl & 4) else 1)) & 0x7FFF
+
+    # ---- 一条扫描线 ----
+    def render_line(self, y):
+        mask = self.mask
+        bg_on = (mask & 0x08) != 0
+        sp_on = (mask & 0x10) != 0
+        bg = self.bg_idx
+        if bg_on:
+            self._render_bg()
+        else:
+            bg[:] = b"\x00" * NES_W
+
+        sp = self.sp_idx
+        prio = self.sp_pri
+        zero = self.sp_zero
+        if sp_on:
+            self._render_sprites(y)
+        else:
+            sp[:] = b"\x00" * NES_W
+            zero[:] = b"\x00" * NES_W
+
+        frame = self.frame
+        base = y * NES_W
+        pal = self.pal
+        hit = False
+        left_bg = (mask & 0x02) != 0
+        left_sp = (mask & 0x04) != 0
+        for x in range(NES_W):
+            b = bg[x]
+            s = sp[x]
+            if x < 8:
+                if not left_bg:
+                    b = 0
+                if not left_sp:
+                    s = 0
+            if s and (not b or not prio[x]):
+                c = 0x10 | s
+            elif b:
+                c = b
+            else:
+                c = 0
+            if hit is False and b and zero[x] and x != 255:
+                self.status |= 0x40
+                hit = True
+            frame[base + x] = pal[self.pal_index(c)]
+
+    def _render_bg(self):
+        bg = self.bg_idx
+        table = 0x1000 if (self.ctrl & 0x10) else 0x0000
+        fine_x = self.fine_x
+        v = self.v
+        x = 0
+        first = True
+        while x < NES_W:
+            tile = self.nt_read(0x2000 | (v & 0x0FFF))
+            attr = self.nt_read(0x23C0 | (v & 0x0C00) |
+                                ((v >> 4) & 0x38) | ((v >> 2) & 0x07))
+            shift = ((v >> 4) & 4) | (v & 2)
+            p = (attr >> shift) & 3
+            fy = (v >> 12) & 7
+            a = table + tile * 16 + fy
+            lo = self.chr_read(a)
+            hi = self.chr_read(a + 8)
+            i = fine_x if first else 0
+            first = False
+            while i < 8 and x < NES_W:
+                bit = 7 - i
+                px = ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1)
+                bg[x] = (p << 2) | px if px else 0
+                x += 1
+                i += 1
+            v = _inc_x(v)
+
+    def _render_sprites(self, y):
+        oam = self.oam
+        ctrl = self.ctrl
+        big = (ctrl & 0x20) != 0
+        h = 16 if big else 8
+        table = 0x1000 if (ctrl & 0x08) else 0x0000
+        sp = self.sp_idx
+        prio = self.sp_pri
+        zero = self.sp_zero
+        sp[:] = b"\x00" * NES_W
+        zero[:] = b"\x00" * NES_W
+        count = 0
+        for i in range(64):
+            sy = oam[i * 4]
+            row = y - 1 - sy
+            if row < 0 or row >= h:
+                continue
+            count += 1
+            if count > 8:
+                self.status |= 0x20
+                break
+            tile = oam[i * 4 + 1]
+            attr = oam[i * 4 + 2]
+            sx = oam[i * 4 + 3]
+            flip_h = (attr & 0x40) != 0
+            flip_v = (attr & 0x80) != 0
+            p = attr & 3
+            behind = (attr & 0x20) != 0
+            if flip_v:
+                row = h - 1 - row
+            if big:
+                t = tile & 0xFE
+                tb = (tile & 1) * 0x1000
+                if row >= 8:
+                    t += 1
+                    row -= 8
+                a = tb + t * 16 + row
+            else:
+                a = table + tile * 16 + row
+            lo = self.chr_read(a)
+            hi = self.chr_read(a + 8)
+            for k in range(8):
+                px_x = sx + k
+                if px_x >= NES_W:
+                    break
+                bit = k if flip_h else 7 - k
+                px = ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1)
+                if not px or sp[px_x]:
+                    continue
+                sp[px_x] = (p << 2) | px
+                prio[px_x] = 1 if behind else 0
+                if i == 0:
+                    zero[px_x] = 1
+
+    def end_line(self):
+        """扫描线结束：MMC3 计数 + 垂直滚动推进。"""
+        if self.mask & 0x18:
+            self.v = _inc_y(self.v)
+            self.v = (self.v & ~0x041F) | (self.t & 0x041F)
+            self.cart.scanline_tick()
+
+    def pre_render(self):
+        """预渲染行：把 t 的垂直位拷回 v，否则画面会逐帧往下漂。"""
+        if self.mask & 0x18:
+            self.v = (self.v & ~0x7BE0) | (self.t & 0x7BE0)
+
+    def set_vblank(self, on):
+        if on:
+            self.status |= 0x80
+            if self.ctrl & 0x80:
+                self.nes.cpu.nmi_pending = True
+        else:
+            self.status &= ~0x80
+            self.sprite0_hit = False
+            self.status &= ~0x40
+            self.status &= ~0x20
+
+
+def _inc_x(v):
+    if (v & 0x001F) == 31:
+        v = (v & ~0x001F) ^ 0x0400
+    else:
+        v += 1
+    return v & 0x7FFF
+
+
+def _inc_y(v):
+    if (v & 0x7000) != 0x7000:
+        v += 0x1000
+    else:
+        v &= ~0x7000
+        y = (v & 0x03E0) >> 5
+        if y == 29:
+            y = 0
+            v ^= 0x0800
+        elif y == 31:
+            y = 0
+        else:
+            y += 1
+        v = (v & ~0x03E0) | (y << 5)
+    return v & 0x7FFF
+
+
+_LEN_TABLE = [10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+              12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30]
+_DUTY = [(0, 0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 1, 1),
+         (0, 0, 0, 0, 1, 1, 1, 1), (1, 1, 1, 1, 1, 1, 0, 0)]
+_TRI_SEQ = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+_NOISE_PERIOD = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762,
+                 1016, 2034, 4068]
+_DMC_RATE = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128,
+             106, 84, 72, 54]
+CPU_HZ = 1789773.0
+SAMPLE_RATE = 44100
+
+
+class _Pulse(object):
+    def __init__(self, neg_ones):
+        self.neg_ones = neg_ones
+        self.enabled = False
+        self.duty = 0
+        self.seq = 0
+        self.timer = 0
+        self.phase = 0
+        self.halt = False
+        self.const = False
+        self.vol = 0
+        self.decay = 0
+        self.divider = 0
+        self.start = False
+        self.sw_enable = False
+        self.sw_period = 0
+        self.sw_negate = False
+        self.sw_shift = 0
+        self.sw_div = 0
+        self.sw_reload = False
+        self.length = 0
+        self.out = 0
+
+    def write(self, r, v):
+        if r == 0:
+            self.duty = (v >> 6) & 3
+            self.halt = (v & 0x20) != 0
+            self.const = (v & 0x10) != 0
+            self.vol = v & 0x0F
+        elif r == 1:
+            self.sw_enable = (v & 0x80) != 0
+            self.sw_period = (v >> 4) & 7
+            self.sw_negate = (v & 8) != 0
+            self.sw_shift = v & 7
+            self.sw_reload = True
+        elif r == 2:
+            self.timer = (self.timer & 0x700) | v
+        else:
+            self.timer = (self.timer & 0x0FF) | ((v & 7) << 8)
+            if self.enabled:
+                self.length = _LEN_TABLE[(v >> 3) & 0x1F]
+            self.seq = 0
+            self.start = True
+
+    def target(self):
+        t = self.timer >> self.sw_shift
+        if self.sw_negate:
+            t = -t - (1 if self.neg_ones else 0)
+        return self.timer + t
+
+    def muted(self):
+        return self.timer < 8 or self.target() > 0x7FF
+
+    def quarter(self):
+        if self.start:
+            self.start = False
+            self.decay = 15
+            self.divider = self.vol
+        elif self.divider == 0:
+            self.divider = self.vol
+            if self.decay > 0:
+                self.decay -= 1
+            elif self.halt:
+                self.decay = 15
+        else:
+            self.divider -= 1
+
+    def half(self):
+        if not self.halt and self.length > 0:
+            self.length -= 1
+        if self.sw_reload:
+            self.sw_div = self.sw_period + 1
+            self.sw_reload = False
+        elif self.sw_div == 0:
+            self.sw_div = self.sw_period + 1
+            if self.sw_enable and self.sw_shift > 0 and not self.muted():
+                t = self.target()
+                if 0 <= t <= 0x7FF:
+                    self.timer = t
+        else:
+            self.sw_div -= 1
+
+    def sample(self, step):
+        period = self.timer + 1
+        self.phase += step
+        while self.phase >= period:
+            self.phase -= period
+            self.seq = (self.seq + 1) & 7
+        if self.length == 0 or self.muted():
+            self.out = 0
+        elif _DUTY[self.duty][self.seq]:
+            self.out = self.vol if self.const else self.decay
+        else:
+            self.out = 0
+
+
+class _Triangle(object):
+    def __init__(self):
+        self.enabled = False
+        self.timer = 0
+        self.phase = 0
+        self.seq = 0
+        self.control = False
+        self.linear_reload = 0
+        self.linear = 0
+        self.reload_flag = False
+        self.length = 0
+        self.out = 0
+
+    def write(self, r, v):
+        if r == 0:
+            self.control = (v & 0x80) != 0
+            self.linear_reload = v & 0x7F
+        elif r == 2:
+            self.timer = (self.timer & 0x700) | v
+        elif r == 3:
+            self.timer = (self.timer & 0x0FF) | ((v & 7) << 8)
+            if self.enabled:
+                self.length = _LEN_TABLE[(v >> 3) & 0x1F]
+            self.reload_flag = True
+
+    def quarter(self):
+        if self.reload_flag:
+            self.linear = self.linear_reload
+            self.reload_flag = False
+        elif self.linear > 0:
+            self.linear -= 1
+        if self.control:
+            self.reload_flag = True
+
+    def half(self):
+        if not self.control and self.length > 0:
+            self.length -= 1
+
+    def sample(self, step):
+        period = self.timer + 1
+        self.phase += step
+        while self.phase >= period:
+            self.phase -= period
+            self.seq = (self.seq + 1) & 31
+        if self.length == 0 or self.linear == 0 or self.timer < 2:
+            self.out = 0
+        else:
+            self.out = _TRI_SEQ[self.seq]
+
+
+class _Noise(object):
+    def __init__(self):
+        self.enabled = False
+        self.period = _NOISE_PERIOD[0]
+        self.phase = 0
+        self.lfsr = 1
+        self.mode = False
+        self.halt = False
+        self.const = False
+        self.vol = 0
+        self.decay = 0
+        self.divider = 0
+        self.start = False
+        self.length = 0
+        self.out = 0
+
+    def write(self, r, v):
+        if r == 0:
+            self.halt = (v & 0x20) != 0
+            self.const = (v & 0x10) != 0
+            self.vol = v & 0x0F
+        elif r == 2:
+            self.mode = (v & 0x80) != 0
+            self.period = _NOISE_PERIOD[v & 0x0F]
+        elif r == 3:
+            if self.enabled:
+                self.length = _LEN_TABLE[(v >> 3) & 0x1F]
+            self.start = True
+
+    def quarter(self):
+        if self.start:
+            self.start = False
+            self.decay = 15
+            self.divider = self.vol
+        elif self.divider == 0:
+            self.divider = self.vol
+            if self.decay > 0:
+                self.decay -= 1
+            elif self.halt:
+                self.decay = 15
+        else:
+            self.divider -= 1
+
+    def half(self):
+        if not self.halt and self.length > 0:
+            self.length -= 1
+
+    def sample(self, step):
+        self.phase += step
+        while self.phase >= self.period:
+            self.phase -= self.period
+            bit = (self.lfsr ^ (self.lfsr >> (6 if self.mode else 1))) & 1
+            self.lfsr = (self.lfsr >> 1) | (bit << 14)
+        if self.length == 0:
+            self.out = 0
+        elif (self.lfsr & 1) == 0:
+            self.out = self.vol if self.const else self.decay
+        else:
+            self.out = 0
+
+
+class _Dmc(object):
+    def __init__(self, nes):
+        self.nes = nes
+        self.irq_en = False
+        self.loop = False
+        self.rate = _DMC_RATE[0]
+        self.level = 0
+        self.addr = 0xC000
+        self.len = 0
+        self.bytes = 0
+        self.bits = 0
+        self.shift = 0
+        self.acc = 0.0
+        self.irq = False
+        self.out = 0
+        self.cur = 0xC000
+
+    def write(self, r, v):
+        if r == 0:
+            self.irq_en = (v & 0x80) != 0
+            self.loop = (v & 0x40) != 0
+            self.rate = _DMC_RATE[v & 0x0F]
+        elif r == 1:
+            self.level = v & 0x7F
+        elif r == 2:
+            self.addr = 0xC000 + (v << 6)
+        elif r == 3:
+            self.len = (v << 4) + 1
+
+    def restart(self):
+        self.bytes = self.len
+        self.cur = self.addr
+
+    def sample(self, step):
+        self.acc += step
+        while self.acc >= self.rate:
+            self.acc -= self.rate
+            if self.bits == 0:
+                if self.bytes == 0:
+                    if self.loop:
+                        self.restart()
+                    else:
+                        if self.irq_en:
+                            self.irq = True
+                        self.rate = 1 << 30
+                        continue
+                self.shift = self.nes.cpu_read(self.cur)
+                self.cur = self.cur + 1 if self.cur < 0xFFFF else 0x8000
+                self.bytes -= 1
+                self.bits = 8
+            bit = self.shift & 1
+            self.shift >>= 1
+            self.bits -= 1
+            if bit:
+                if self.level <= 125:
+                    self.level += 2
+            else:
+                if self.level >= 2:
+                    self.level -= 2
+        self.out = self.level
+
+
+class Apu(object):
+    """2A03。波形按采样点生成（不是每个 CPU 周期），保证 Python 也能跑。"""
+
+    def __init__(self, nes):
+        self.nes = nes
+        self.p1 = _Pulse(True)
+        self.p2 = _Pulse(False)
+        self.tri = _Triangle()
+        self.noi = _Noise()
+        self.dmc = _Dmc(nes)
+        self.fc_pos = 0
+        self.fc_idx = 0
+        self.mode5 = False
+        self.irq_inhibit = False
+        self.frame_irq = False
+        self.buf = []
+        self.step = CPU_HZ / SAMPLE_RATE
+        self.acc = 0.0
+        self.enabled = True
+
+    # ---- 寄存器 ----
+    def write(self, a, v):
+        r = a & 0x1F
+        if 0x00 <= r <= 0x03:
+            self.p1.write(r, v)
+        elif 0x04 <= r <= 0x07:
+            self.p2.write(r - 4, v)
+        elif 0x08 <= r <= 0x0B:
+            self.tri.write(r - 8, v)
+        elif 0x0C <= r <= 0x0F:
+            self.noi.write(r - 12, v)
+        elif 0x10 <= r <= 0x13:
+            self.dmc.write(r - 0x10, v)
+        elif r == 0x15:
+            self.p1.enabled = (v & 1) != 0
+            self.p2.enabled = (v & 2) != 0
+            self.tri.enabled = (v & 4) != 0
+            self.noi.enabled = (v & 8) != 0
+            if not self.p1.enabled:
+                self.p1.length = 0
+            if not self.p2.enabled:
+                self.p2.length = 0
+            if not self.tri.enabled:
+                self.tri.length = 0
+            if not self.noi.enabled:
+                self.noi.length = 0
+            self.dmc.irq = False
+            if (v & 0x10) and self.dmc.bytes == 0:
+                self.dmc.restart()
+        elif r == 0x17:
+            self.mode5 = (v & 0x80) != 0
+            self.irq_inhibit = (v & 0x40) != 0
+            if self.irq_inhibit:
+                self.frame_irq = False
+            self.fc_pos = 0
+            self.fc_idx = 0
+
+    def read(self, a):
+        if (a & 0x1F) != 0x15:
+            return 0
+        v = 0
+        if self.p1.length > 0:
+            v |= 1
+        if self.p2.length > 0:
+            v |= 2
+        if self.tri.length > 0:
+            v |= 4
+        if self.noi.length > 0:
+            v |= 8
+        if self.dmc.bytes > 0:
+            v |= 0x10
+        if self.frame_irq:
+            v |= 0x40
+        if self.dmc.irq:
+            v |= 0x80
+        self.frame_irq = False
+        return v
+
+    # ---- 推进 ----
+    def advance(self, cycles):
+        self.fc_pos += cycles
+        while True:
+            th = _frame_thresholds(self.mode5)
+            if self.fc_idx < len(th) and self.fc_pos >= th[self.fc_idx]:
+                half = self.fc_idx in (1, len(th) - 1)
+                self._frame_event(half)
+                if (not self.mode5) and self.fc_idx == len(th) - 1 \
+                        and not self.irq_inhibit:
+                    self.frame_irq = True
+                self.fc_idx += 1
+            else:
+                break
+        if self.fc_idx >= len(_frame_thresholds(self.mode5)):
+            self.fc_pos -= _frame_thresholds(self.mode5)[-1]
+            self.fc_idx = 0
+
+        if not self.enabled:
+            return
+        self.acc += cycles
+        step = self.step
+        while self.acc >= step:
+            self.acc -= step
+            self._sample(step)
+
+    def _frame_event(self, half):
+        self.p1.quarter()
+        self.p2.quarter()
+        self.tri.quarter()
+        self.noi.quarter()
+        if half:
+            self.p1.half()
+            self.p2.half()
+            self.tri.half()
+            self.noi.half()
+
+    def _sample(self, step):
+        self.p1.sample(step)
+        self.p2.sample(step)
+        self.tri.sample(step)
+        self.noi.sample(step)
+        self.dmc.sample(step)
+        p = self.p1.out + self.p2.out
+        if p:
+            pulse = 95.88 / (8128.0 / p + 100.0)
+        else:
+            pulse = 0.0
+        t = self.tri.out / 8227.0 + self.noi.out / 12241.0 + self.dmc.out / 22638.0
+        tnd = 159.79 / (1.0 / t + 100.0) if t else 0.0
+        v = int((pulse + tnd) * 32000.0)
+        if v > 32767:
+            v = 32767
+        elif v < -32768:
+            v = -32768
+        if len(self.buf) < 400000:
+            self.buf.append(v)
+
+
+def _frame_thresholds(mode5):
+    if mode5:
+        return _THRESH_5
+    return _THRESH_4
+
+
+_THRESH_4 = [7457, 14913, 22371, 29829]
+_THRESH_5 = [7457, 14913, 37281, 44781]
+
+
+class Nes(object):
+    """把 CPU / PPU / APU / 卡带接起来。"""
+
+    def __init__(self, rom):
+        self.cart = Cart(rom)
+        self.ram = bytearray(0x800)
+        self.cpu = Cpu(self)
+        self.ppu = Ppu(self)
+        self.apu = Apu(self)
+        self.joy = [0, 0]
+        self.joy_shift = [0, 0]
+        self.dma_pending = 0
+        self.frame_count = 0
+        lo = self.cpu_read(0xFFFC)
+        hi = self.cpu_read(0xFFFD)
+        self.cpu.reset(lo | (hi << 8))
+        self.cpu.sp = 0xFD
+
+    # ---- 总线 ----
+    def cpu_read(self, a):
+        a &= 0xFFFF
+        if a < 0x2000:
+            return self.ram[a & 0x7FF]
+        if a < 0x4000:
+            return self.ppu.reg_read(a)
+        if a == 0x4015:
+            v = self.apu.read(a)
+            self.cart.irq_ack()
+            return v
+        if a == 0x4016:
+            return self._joy_read(0)
+        if a == 0x4017:
+            return self._joy_read(1)
+        if a < 0x4020:
+            return 0
+        if a < 0x6000:
+            return 0
+        return self.cart.cpu_read(a)
+
+    def cpu_write(self, a, v):
+        a &= 0xFFFF
+        v &= 0xFF
+        if a < 0x2000:
+            self.ram[a & 0x7FF] = v
+        elif a < 0x4000:
+            self.ppu.reg_write(a, v)
+        elif a == 0x4014:
+            self._oam_dma(v)
+        elif a == 0x4016:
+            if v & 1:
+                self.joy_shift[0] = 0
+                self.joy_shift[1] = 0
+        elif a < 0x4020:
+            self.apu.write(a, v)
+        elif a < 0x6000:
+            pass
+        else:
+            self.cart.cpu_write(a, v)
+
+    def _joy_read(self, i):
+        v = 0
+        if self.joy_shift[i] < 8:
+            v = (self.joy[i] >> self.joy_shift[i]) & 1
+        self.joy_shift[i] += 1
+        return v | 0x40
+
+    def _oam_dma(self, page):
+        base = page << 8
+        oam = self.ppu.oam
+        start = self.ppu.oamaddr
+        for i in range(256):
+            oam[(start + i) & 0xFF] = self.cpu_read(base + i)
+        self.dma_pending = 513 + (self.cpu.cycles & 1)
+
+    # ---- 跑一帧 ----
+    def run_frame(self):
+        ppu = self.ppu
+        cpu = self.cpu
+        base = cpu.cycles
+        for y in range(262):
+            if y < 240:
+                ppu.render_line(y)
+                ppu.end_line()
+            elif y == 241:
+                ppu.set_vblank(True)
+            if y == 261:
+                ppu.set_vblank(False)
+                ppu.pre_render()
+            target = (y + 1) * 341
+            start = cpu.cycles
+            while (cpu.cycles - base) * 3 < target:
+                cpu.step()
+                if self.dma_pending:
+                    cpu.cycles += self.dma_pending
+                    self.dma_pending = 0
+                cpu.irq_line = (self.cart.irq or self.apu.frame_irq
+                                or self.apu.dmc.irq)
+            self.apu.advance(cpu.cycles - start)
+        self.frame_count += 1
+
+    def take_audio(self):
+        b = self.apu.buf
+        self.apu.buf = []
+        return b
+
+    def frame_rgb(self, pal=NES_PALETTE):
+        f = self.ppu.frame
+        out = bytearray(NES_W * NES_H * 3)
+        i = 0
+        for v in f:
+            r, g, b = pal[v & 0x3F]
+            out[i] = r
+            out[i + 1] = g
+            out[i + 2] = b
+            i += 3
+        return bytes(out)
+
+    def set_pad(self, i, buttons):
+        self.joy[i] = buttons & 0xFF
+
+
+# 手柄位（与 $4016 读出顺序一致）
+BTN_A, BTN_B, BTN_SELECT, BTN_START = 1, 2, 4, 8
+BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT = 16, 32, 64, 128
+
+
+# ------------------------------------------------------------------ NES 区域
+# 内置演示 ROM：raw deflate + base64（由 make_demo_rom.py 生成，NROM + 程序生成的 CHR）
+NES_DEMO_ROM_B64 = (
+    "7c+/axNhGMDx595r2gzCxdqmNYTylvqDSBFFVCwB30UIQRyqQUfH/Al1EWfhxbUVAiVT3pTb7SBc"
+    "tthBbhFcBMdMoUvV1CG+16QVXJwchO/n7rnnfZ/nfe/ee/TgcSkI5MzW5/b47brS/i78PHk4saJt"
+    "oN19O6v9ZFa35f2znp3Tg686PXL6tLwr2/V6JbQibR2L+AUH6fd+spIO3Fq2Jpls3ZpsNelRW9y4"
+    "JWqQHrvnVpSbsYHyb1LKvbKhcm+sGJe3gXGBXTTO2CXjG6Ldij/Nw05Se13brvle0fhNRdPO+1SQ"
+    "uGjq1wtykH6LC1IJDsNhqLKROgw/TkYzviYno7yvidoN2jOxKH+SOFTLL971Wv7juVZ2lpZSA6+f"
+    "5NMvTtkFE8+LzWW/m9PDeRlqibV8WEhLvqJluCrxqlTmOvtJzyqz3+/Z0DQ7zW7TmOj86s2oeOVO"
+    "dLFyL7qwditavHw7Kl3biMrr1Wjp6l1pdMdZTJNMU2Oaun/tn1u+dKNae7K3Wf5U3tzbGI1GP3wc"
+    "CwAAAAAAAAAAAAAAAAAAAAAAAAAAAADgP7OXSPK0N576s3tab3Qn1zQ1fq+fxssTMt7ZGWch1Wxa"
+    "lbMMAAAAAAAAAAAAAAD+uV8="
+)
+
+NES_MAPPER_NAMES = {
+    0: "NROM", 1: "MMC1", 2: "UxROM", 3: "CNROM", 4: "MMC3",
+}
+
+# 键盘 -> 手柄
+NES_KEYMAP = {
+    "x": BTN_A, "X": BTN_A,
+    "z": BTN_B, "Z": BTN_B,
+    "Shift_L": BTN_SELECT, "Shift_R": BTN_SELECT,
+    "Return": BTN_START, "KP_Enter": BTN_START,
+    "Up": BTN_UP, "Down": BTN_DOWN, "Left": BTN_LEFT, "Right": BTN_RIGHT,
+}
+
+# 预缩放调色板：每个调色板下标 -> 已经横向放大 scale 倍的 RGB 字节串
+_NES_PAL_SCALED = {}
+
+
+def _nes_scaled_palette(scale):
+    tbl = _NES_PAL_SCALED.get(scale)
+    if tbl is None:
+        tbl = [bytes(NES_PALETTE[i & 0x3F]) * scale for i in range(256)]
+        _NES_PAL_SCALED[scale] = tbl
+    return tbl
+
+
+class NesPanel(tk.Frame):
+    """NES 模拟器区域。
+
+    内核是上面的纯标准库实现；画面用 PhotoImage（PPM），声音走系统自带的
+    aplay / paplay / ffplay（都没有就静音运行）。
+    """
+
+    # 内核按 44100 Hz 生成采样。纯 Python 跑不到 60 fps（大约 30 fps），
+    # 每帧产生的采样比真实时间少，所以这里按「实际流逝的墙上时间」把每帧的采样
+    # 线性重采样到 44100 Hz 再送出去：声音和画面一起慢，但不会断断续续，
+    # 机器快一点慢一点都不用改这个值。
+    AUDIO_RATE = 44100
+
+    def __init__(self, master, scale=2):
+        tk.Frame.__init__(self, master)
+        self.scale = scale
+        self.nes = None
+        self.rom_name = ""
+        self.running = False
+        self.paused = False
+        self.muted = False
+        self._btn = 0
+        self._fps = "-- FPS"
+        self._fps_frames = 0
+        self._fps_t0 = 0.0
+        self._photo = None
+        self._frame_q = queue.Queue(maxsize=2)
+        self._audio_q = queue.Queue(maxsize=48)
+        self._thread = None
+        self._audio_thread = None
+        self._audio_proc = None
+        self._error = None
+        self._rom_data = b""
+        self._audio_t0 = None
+        self._audio_sent = 0
+        self._gen = 0
+
+        bar = tk.Frame(self)
+        bar.pack(fill="x")
+        self.btn_open = ttk.Button(bar, text="打开 ROM...", command=self._open_rom)
+        self.btn_demo = ttk.Button(bar, text="演示 ROM", command=self._load_demo_click)
+        self.btn_reset = ttk.Button(bar, text="重置", command=self._reset_click)
+        self.btn_pause = ttk.Button(bar, text="暂停", command=self._pause_click)
+        self.btn_mute = ttk.Button(bar, text="静音", command=self._mute_click)
+        for b in (self.btn_open, self.btn_demo, self.btn_reset,
+                  self.btn_pause, self.btn_mute):
+            b.pack(side="left", expand=True, fill="x", padx=2)
+
+        self.canvas = tk.Canvas(self, width=NES_W * scale, height=NES_H * scale,
+                                bd=0, highlightthickness=0, bg="black", takefocus=1)
+        # expand=True：外框被拉高时画面居中，空白均分到上下两边
+        self.canvas.pack(expand=True, pady=6)
+        self._item = self.canvas.create_image(0, 0, anchor="nw")
+
+        self.lbl = ttk.Label(self, anchor="center", justify="center")
+        self.lbl.pack(fill="x")
+
+        self.canvas.bind("<KeyPress>", self._on_key)
+        self.canvas.bind("<KeyRelease>", self._on_key_up)
+        self.canvas.bind("<Button-1>", lambda e: self.canvas.focus_set())
+
+        self.load_demo()
+
+    # ---------------- ROM ----------------
+    def load_rom(self, data, name):
+        try:
+            nes = Nes(data)
+        except Exception as ex:
+            self._error = "ROM 加载失败: %s" % ex
+            self._update_info()
+            return False
+        self._rom_data = data
+        self.nes = nes
+        self.rom_name = name
+        self._btn = 0
+        self._error = None
+        self._fps = "-- FPS"
+        self._fps_frames = 0
+        self._fps_t0 = time.time()
+        self._audio_t0 = None
+        self._update_info()
+        return True
+
+    def load_demo(self):
+        raw = zlib.decompressobj(-15).decompress(base64.b64decode(NES_DEMO_ROM_B64))
+        self.load_rom(raw, "演示 ROM")
+
+    def _load_demo_click(self):
+        self.load_demo()
+        self.canvas.focus_set()
+
+    def _open_rom(self):
+        path = filedialog.askopenfilename(
+            title="Open NES ROM",
+            filetypes=[("NES ROM", "*.nes"), ("All files", "*.*")])
+        if path:
+            try:
+                with open(path, "rb") as f:
+                    self.load_rom(f.read(), os.path.basename(path))
+            except Exception as ex:
+                self._error = "ROM 读取失败: %s" % ex
+                self._update_info()
+        self.canvas.focus_set()
+
+    def _reset_click(self):
+        if self._rom_data:
+            try:
+                self.nes = Nes(self._rom_data)
+                self._btn = 0
+                self._error = None
+                self._update_info()
+            except Exception as ex:
+                self._error = "重置失败: %s" % ex
+                self._update_info()
+        self.canvas.focus_set()
+
+    def _pause_click(self):
+        self.paused = not self.paused
+        self.btn_pause.configure(text="继续" if self.paused else "暂停")
+        self.canvas.focus_set()
+
+    def _mute_click(self):
+        self.muted = not self.muted
+        self.btn_mute.configure(text="取消静音" if self.muted else "静音")
+        self.canvas.focus_set()
+
+    # ---------------- 运行 ----------------
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self._gen += 1
+        gen = self._gen
+        self._open_audio()
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+        self._audio_thread = threading.Thread(target=self._audio_loop, daemon=True)
+        self._audio_thread.start()
+        self.canvas.focus_set()
+        self.after(16, lambda: self._pump(gen))
+
+    def stop(self):
+        if not self.running:
+            return
+        self.running = False
+        # 等两个线程收尾再关音频：不然快速连点「Try it !」会留下两套线程同时跑
+        for t in (self._thread, self._audio_thread):
+            if t is not None and t.is_alive():
+                t.join(timeout=1.0)
+        self._thread = None
+        self._audio_thread = None
+        self._close_audio()
+        while True:
+            try:
+                self._frame_q.get_nowait()
+            except queue.Empty:
+                break
+        while True:
+            try:
+                self._audio_q.get_nowait()
+            except queue.Empty:
+                break
+
+    def _run_loop(self):
+        while self.running:
+            nes = self.nes
+            if nes is None or self.paused:
+                self._resync_audio()
+                time.sleep(0.02)
+                continue
+            try:
+                nes.run_frame()
+            except Exception as ex:
+                self._error = "运行出错: %s" % ex
+                self.running = False
+                break
+            self._push_frame(nes)
+            buf = nes.take_audio()
+            if not self.muted and buf:
+                self._push_audio(buf)
+
+            self._fps_frames += 1
+            now = time.time()
+            if now - self._fps_t0 >= 0.5:
+                self._fps = "%d FPS" % int(round(self._fps_frames / (now - self._fps_t0)))
+                self._fps_frames = 0
+                self._fps_t0 = now
+
+    def _push_frame(self, nes):
+        frame = nes.ppu.frame
+        tbl = _nes_scaled_palette(self.scale)
+        w = NES_W
+        rows = []
+        for y in range(NES_H):
+            rows.append(b"".join(map(tbl.__getitem__, frame[y * w:(y + 1) * w]))
+                        * self.scale)
+        ppm = b"P6\n%d %d\n255\n" % (NES_W * self.scale, NES_H * self.scale)
+        ppm += b"".join(rows)
+        try:
+            self._frame_q.put_nowait(ppm)
+        except queue.Full:
+            try:
+                self._frame_q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._frame_q.put_nowait(ppm)
+            except queue.Full:
+                pass
+
+    # 暂停 / 换 ROM 之后重新对齐，避免攒出一大段要一口气补的采样
+    def _resync_audio(self):
+        self._audio_t0 = None
+        self._audio_sent = 0
+
+    # 把这一帧内核产生的采样线性重采样到「这段时间里该有的采样数」。
+    # 这样无论模拟器跑多快多慢，声音都和画面同步，音调也不会忽高忽低。
+    def _push_audio(self, buf):
+        now = time.time()
+        if self._audio_t0 is None:
+            self._audio_t0 = now
+            self._audio_sent = 0
+        target = int((now - self._audio_t0) * self.AUDIO_RATE)
+        n_out = target - self._audio_sent
+        if n_out <= 0:
+            return
+        if n_out > self.AUDIO_RATE:          # 落后超过 1 秒：直接重新对齐
+            self._audio_t0 = now
+            self._audio_sent = 0
+            return
+        self._audio_sent = target
+
+        n_in = len(buf)
+        if n_in == n_out:
+            data = array.array("h", buf).tobytes()
+        else:
+            out = array.array("h", bytes(2 * n_out))
+            last = n_in - 1
+            ratio = last / float(n_out - 1) if n_out > 1 else 0.0
+            for i in range(n_out):
+                pos = i * ratio
+                j = int(pos)
+                if j >= last:
+                    out[i] = buf[last]
+                else:
+                    f = pos - j
+                    a = buf[j]
+                    out[i] = a + int((buf[j + 1] - a) * f)
+            data = out.tobytes()
+        try:
+            self._audio_q.put_nowait(data)
+        except queue.Full:
+            try:
+                self._audio_q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._audio_q.put_nowait(data)
+            except queue.Full:
+                pass
+
+    # gen：每次 start() 递增。上一轮遗留的 after 回调带着旧 gen，一进来就退出，
+    # 不会和这一轮的回调链并排跑
+    def _pump(self, gen):
+        if not self.running or gen != self._gen:
+            return
+        try:
+            ppm = self._frame_q.get_nowait()
+        except queue.Empty:
+            ppm = None
+        if ppm is not None:
+            try:
+                self._photo = tk.PhotoImage(data=ppm)
+                self.canvas.itemconfigure(self._item, image=self._photo)
+            except tk.TclError:
+                pass
+        self._update_info()
+        self.after(16, lambda: self._pump(gen))
+
+    # ---------------- 声音 ----------------
+    def _open_audio(self):
+        rate = str(self.AUDIO_RATE)
+        cmds = [
+            ["aplay", "-q", "-f", "S16_LE", "-r", rate, "-c", "1", "-"],
+            ["paplay", "--raw", "--format=s16le", "--rate=" + rate, "--channels=1"],
+            ["ffplay", "-f", "s16le", "-ar", rate, "-ac", "1",
+             "-nodisp", "-autoexit", "-loglevel", "quiet", "-"],
+        ]
+        for cmd in cmds:
+            if not shutil.which(cmd[0]):
+                continue
+            try:
+                self._audio_proc = subprocess.Popen(
+                    cmd, stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except Exception:
+                continue
+        self._audio_proc = None
+
+    def _close_audio(self):
+        proc = self._audio_proc
+        self._audio_proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+
+    def _audio_loop(self):
+        while self.running:
+            proc = self._audio_proc
+            if proc is None or proc.stdin is None:
+                time.sleep(0.1)
+                continue
+            try:
+                chunk = self._audio_q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            try:
+                proc.stdin.write(chunk)
+            except Exception:
+                self._audio_proc = None
+
+    # ---------------- 按键 ----------------
+    def _on_key(self, event):
+        bit = NES_KEYMAP.get(event.keysym)
+        if bit is None:
+            return None
+        self._btn |= bit
+        if self.nes is not None:
+            self.nes.set_pad(0, self._btn)
+        return "break"
+
+    def _on_key_up(self, event):
+        bit = NES_KEYMAP.get(event.keysym)
+        if bit is None:
+            return None
+        self._btn &= ~bit
+        if self.nes is not None:
+            self.nes.set_pad(0, self._btn)
+        return "break"
+
+    # ---------------- 提示 ----------------
+    def _update_info(self):
+        if self._error:
+            self.lbl.configure(text=self._error, foreground="#b00020")
+            return
+        nes = self.nes
+        if nes is None:
+            self.lbl.configure(text="没有加载 ROM", foreground="#b00020")
+            return
+        mapper = NES_MAPPER_NAMES.get(nes.cart.mapper, "mapper %d" % nes.cart.mapper)
+        self.lbl.configure(
+            text="%s · %s · %s\n方向键=十字键  X=A  Z=B  Enter=Start  Shift=Select"
+                 % (self.rom_name, mapper, self._fps),
+            foreground="gray")
+
 class SerialTool(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -1285,6 +3466,8 @@ class SerialTool(tk.Tk):
         # ---- 程序员计算器 ----
         self.calc = None
         self.calc_visible = False
+        self.nes = None
+        self.nes_visible = False
 
         # ---- SSH ----
         self._ssh_hosts = []
@@ -1483,6 +3666,8 @@ class SerialTool(tk.Tk):
         gb_tool.pack(fill="x", padx=6, pady=(6, 0))
         self.btn_calc = ttk.Button(gb_tool, text="程序员计算器", command=self._toggle_calc)
         self.btn_calc.pack(fill="x", pady=2)
+        self.btn_nes = ttk.Button(gb_tool, text="Try it !", command=self._toggle_nes)
+        self.btn_nes.pack(fill="x", pady=2)
 
         # 弹性空白：把下面两组推到底部（与 Windows 版布局一致）
         tk.Frame(left).pack(fill="both", expand=True)
@@ -1526,6 +3711,11 @@ class SerialTool(tk.Tk):
         self.calc_box = ttk.LabelFrame(main, text="程序员计算器", padding=6)
         self.calc = CalcFrame(self.calc_box, self.mono_family, self.ui_family)
         self.calc.pack(fill="both", expand=True)
+
+        # ---------- NES 模拟器：同样嵌在控制区和接收区之间，默认隐藏 ----------
+        self.nes_box = ttk.LabelFrame(main, text="NES 模拟器", padding=6)
+        self.nes = NesPanel(self.nes_box, scale=2)
+        self.nes.pack(fill="both", expand=True)
 
         # ---------- 右侧接收区 ----------
         right = ttk.LabelFrame(main, text="接收区", padding=6)
@@ -1575,36 +3765,55 @@ class SerialTool(tk.Tk):
         self.minsize(600, self.winfo_reqheight())
         self.geometry("%dx%d" % (self.winfo_reqwidth(), self.winfo_reqheight()))
 
-    # 左侧功能区和计算器外框：高度固定成「各自内容所需的高度」（两者取同一个值，上下边缘对齐），
-    # 只钉在上边缘 —— 窗口拉高拉矮都不会再跟着变，只有接收区跟着伸缩。
-    # 不取接收区的高度：否则两块里面会留出大片空白
+    # 左侧功能区、计算器外框、NES 外框：高度固定成「各自内容所需的高度」
+    # （三者取同一个值，上下边缘对齐），只钉在上边缘 —— 窗口拉高拉矮都不会再跟着变，
+    # 只有接收区跟着伸缩。不取接收区的高度：否则几块里面会留出大片空白
     def _freeze_columns(self):
         self.update_idletasks()
         h = max(self.left_frame.winfo_reqheight(),
-                self.calc_box.winfo_reqheight())
+                self.calc_box.winfo_reqheight(),
+                self.nes_box.winfo_reqheight())
         # 关掉几何传播后必须把宽高一起写死，否则请求尺寸会退回默认的 1×1
         lw = self.left_frame.winfo_reqwidth()
         cw = self.calc_box.winfo_reqwidth()
+        nw = self.nes_box.winfo_reqwidth()
         self.left_frame.pack_propagate(False)
         self.left_frame.configure(width=lw, height=h)
         self.calc_box.pack_propagate(False)
         self.calc_box.configure(width=cw, height=h)
+        self.nes_box.pack_propagate(False)
+        self.nes_box.configure(width=nw, height=h)
         self.update_idletasks()
 
     # 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
     def _toggle_calc(self):
-        if self.calc_visible:
-            self.calc_box.pack_forget()
-            self.btn_calc.configure(text="程序员计算器")
-            self.calc_visible = False
-            focus = self.txt
+        self.calc_visible = not self.calc_visible
+        self.btn_calc.configure(text="隐藏计算器" if self.calc_visible else "程序员计算器")
+        self._layout_side_panels()
+        (self.calc if self.calc_visible else self.txt).focus_set()
+
+    # NES 模拟器：同样嵌在控制区右边
+    def _toggle_nes(self):
+        self.nes_visible = not self.nes_visible
+        self.btn_nes.configure(text="隐藏 NES" if self.nes_visible else "Try it !")
+        self._layout_side_panels()
+        if self.nes_visible:
+            self.nes.start()
         else:
-            # 高度已固定、只钉在上边缘：外框上下边缘和左侧功能区对齐
+            self.nes.stop()
+            self.txt.focus_set()
+
+    # 按「功能区 / 计算器 / NES / 接收区」的顺序重新排位，再按内容调整窗口大小
+    def _layout_side_panels(self):
+        self.calc_box.pack_forget()
+        self.nes_box.pack_forget()
+        # 高度已固定、只钉在上边缘：外框上下边缘和左侧功能区对齐
+        if self.calc_visible:
             self.calc_box.pack(side="left", padx=(0, 8), anchor="n",
                                before=self.right_frame)
-            self.btn_calc.configure(text="隐藏计算器")
-            self.calc_visible = True
-            focus = self.calc
+        if self.nes_visible:
+            self.nes_box.pack(side="left", padx=(0, 8), anchor="n",
+                              before=self.right_frame)
         self.update_idletasks()
         w = self.winfo_reqwidth()
         h = self.winfo_reqheight()
@@ -1613,7 +3822,6 @@ class SerialTool(tk.Tk):
             self.geometry("%dx%d+%d+%d" % (sw, h, 0, max(0, self.winfo_y())))
         else:
             self.geometry("%dx%d" % (w, h))
-        focus.focus_set()
 
     def _on_ts_toggle(self):
         self.cmb_ts.configure(state="readonly" if self.chk_ts.get() else "disabled")
@@ -2477,6 +4685,11 @@ class SerialTool(tk.Tk):
             try:
                 os.close(fd)
             except OSError:
+                pass
+        if self.nes is not None:
+            try:
+                self.nes.stop()
+            except Exception:
                 pass
         self.destroy()
 

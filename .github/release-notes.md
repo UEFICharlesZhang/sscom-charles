@@ -1,3 +1,24 @@
+## 本次更新（v1.1.8）
+
+1. **新增「Try it !」NES 模拟器**（Windows + Linux 都有）：左侧「工具 → Try it !」打开，
+   **嵌在控制区和接收区之间**（和计算器同一个位置，两者可以同时开着），再点一次收起；
+   模拟器有焦点时按键只进手柄，不会漏到终端
+   - 内置一个演示 ROM（色带背景 + 8 个精灵 + 方波旋律），也可以「打开 ROM...」加载自己的 `.nes` 文件；
+     **不内置任何商业 ROM**
+   - 支持 NROM(0) / MMC1(1) / UxROM(2) / CNROM(3) / MMC3(4) 五种 mapper
+   - 256×240 画面最近邻放大 2 倍；2A03 APU 声音（方波 ×2 / 三角波 / 噪声 / DMC），可静音
+   - 手柄：方向键 = 十字键，`X` = A，`Z` = B，`Enter` = Start，`Shift` = Select
+2. **Windows 版直接复用开源的 EmuNes（MIT）的 NesCore**，源码放在 `nescore/` 并保留许可证；
+   音频输出没有用 NesCore 原本依赖的 NAudio，改成自己用 Win32 `waveOut` 直接播
+   - 顺手修掉 NesCore 的一个 MMC3 缺陷：上电时 CHR bank 寄存器没初始化，游戏第一次写 `$8000` 之前
+     画面是一片错位的图块
+3. **Linux 版自带一套纯标准库的 NES 内核**（CPU / PPU / APU / mapper），不引入任何第三方依赖，
+   单文件体积不变；纯 Python 约 30 fps，声音按实际帧率重采样，和画面一起慢但不会断断续续
+4. **窗口标题版本号升到 v1.1.8**：`Charles 的串口调试小助手 v1.1.8` / `Charles Serial Tool v1.1.8`
+
+已知限制：MMC3 的 IRQ / A12 时序是近似实现，blargg 的 `mmc3_1` / `mmc3_5` 这类专门折腾时序的
+测试 ROM 过不了（Windows 版停在 `Failed #2`，Linux 版停在 `Failed #3`）；普通 MMC3 游戏不受影响。
+
 ## 本次更新（v1.1.7）
 
 1. **Linux 版：左侧功能区和计算器区域大小固定**，不再跟着窗口变
@@ -64,12 +85,13 @@
 5. 日志记录、HEX 显示、复制粘贴
 6. **新增 Linux 版**：功能与 Windows 版一致，零第三方依赖
 7. **新增程序员计算器**：嵌在控制区和接收区之间，四进制显示 + 位宽切换 + 位运算 / 移位 + 64 位位图
+8. **新增 NES 模拟器**：「工具 → Try it !」，嵌在控制区和接收区之间，内置演示 ROM + 可加载 `.nes`，带 APU 声音
 
 ## 下载
 
 | 平台 | 文件 | 说明 |
 |------|------|------|
-| Windows | `CharlesTool-<版本号>.exe` | 单文件，约 850 KB，无需安装 .NET SDK（Windows 10/11 自带 .NET Framework 4.x），可任意改名 |
+| Windows | `CharlesTool-<版本号>.exe` | 单文件，约 1 MB，无需安装 .NET SDK（Windows 10/11 自带 .NET Framework 4.x），可任意改名 |
 | Linux | `serial-tool-<版本号>-linux-x86_64` | 单文件，约 45 MB，**不需要装 Python**，glibc >= 2.14（CentOS 7 / Ubuntu 16.04 及以上） |
 
 ### Linux 用法

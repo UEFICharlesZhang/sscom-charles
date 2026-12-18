@@ -12,7 +12,7 @@ namespace SerialAssist
     public class MainForm : Form
     {
         // 标题里带版本号，方便同时开多个窗口时区分；发版时记得同步改这里
-        public const string APP_VERSION = "1.1.7";
+        public const string APP_VERSION = "1.1.8";
 
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
@@ -77,6 +77,11 @@ namespace SerialAssist
         private Button btnCalc;
         private const int CalcPanelW = 334;   // 分组框宽：GroupBox 左右各内缩 3 px，内部面板正好 328 = InnerW(312) + 2 * InnerX(8)
 
+        // NES 模拟器：同样嵌在控制区和接收区之间，默认隐藏
+        private GroupBox _nesBox;
+        private NesPanel _nes;
+        private Button btnNes;
+
         private Stopwatch _stopwatch = new Stopwatch();
         private StreamWriter _logWriter;
         private Decoder _decoder;
@@ -124,6 +129,7 @@ namespace SerialAssist
             KeyPreview = true;
             KeyPress += OnTerminalKeyPress;
             KeyDown += OnTerminalKeyDown;
+            KeyUp += OnTerminalKeyUp;
         }
 
         private void BuildUi()
@@ -241,8 +247,11 @@ namespace SerialAssist
             y = 20;
             btnCalc = new Button { Text = "程序员计算器", Location = new Point(lx, y), Width = 214, Height = 28 };
             btnCalc.Click += OnToggleCalc;
+            y += 34;
+            btnNes = new Button { Text = "Try it !", Location = new Point(lx, y), Width = 214, Height = 28 };
+            btnNes.Click += OnToggleNes;
             gbTool.Height = y + 38;
-            gbTool.Controls.Add(btnCalc);
+            gbTool.Controls.AddRange(new Control[] { btnCalc, btnNes });
             gy = gbTool.Bottom + 6;
 
             // ===== group 2: display options =====
@@ -344,26 +353,63 @@ namespace SerialAssist
             _calc = new CalcPanel { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
             _calcBox.Controls.Add(_calc);
 
-            Controls.AddRange(new Control[] { pnlLeft, _calcBox, _grpRx, strip });
+            // ---- NES 模拟器：同样嵌在控制区和接收区之间，默认隐藏 ----
+            // 画面按整数倍放大；左侧功能区够高就用 2 倍，否则退回 1 倍
+            int nesScale = (pnlLeft.Height - 20 >= 26 + 6 + 240 * 2 + 6 + 38) ? 2 : 1;
+            int nesW = 8 + NesPanel.ScreenW * nesScale + 8;
+            _nesBox = new GroupBox
+            {
+                Text = "NES 模拟器",
+                Location = new Point(266, 8),
+                Size = new Size(nesW, pnlLeft.Height),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                Visible = false
+            };
+            _nes = new NesPanel(nesScale) { Dock = DockStyle.Fill };
+            _nesBox.Controls.Add(_nes);
+
+            Controls.AddRange(new Control[] { pnlLeft, _calcBox, _nesBox, _grpRx, strip });
         }
 
-        // 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
+        // 计算器 / NES 嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
         private void OnToggleCalc(object sender, EventArgs e)
         {
-            bool show = !_calcBox.Visible;
-            int delta = CalcPanelW + 8;
-            int rxWidth = _grpRx.Width;      // 接收区宽度必须保持不变：终端固定 80 列
-            // 先改窗口大小再挪位置：grpRx 是 Left|Right 锚定的，窗口一变宽它会被一起拉宽，
-            // 所以改完窗口要把宽度改回去，否则接收区右边缘会超出窗口、右边框被裁掉
-            ClientSize = new Size(ClientSize.Width + (show ? delta : -delta), ClientSize.Height);
+            _calcBox.Visible = !_calcBox.Visible;
+            btnCalc.Text = _calcBox.Visible ? "隐藏计算器" : "程序员计算器";
+            LayoutSidePanels();
+            if (_calcBox.Visible) _calc.Focus();
+        }
+
+        private void OnToggleNes(object sender, EventArgs e)
+        {
+            bool show = !_nesBox.Visible;
+            _nesBox.Visible = show;
+            btnNes.Text = show ? "隐藏 NES" : "Try it !";
+            LayoutSidePanels();
+            if (show) _nes.Start(); else _nes.Stop();
+        }
+
+        // 按「功能区 / 计算器 / NES / 接收区」的顺序重新排位并调整窗口宽度。
+        // 接收区宽度必须保持不变（终端固定 80 列），而且它是 Left|Right 锚定的，
+        // 窗口一变宽就会被一起拉宽，所以改完窗口要把宽度改回去。
+        private void LayoutSidePanels()
+        {
+            int rxWidth = _grpRx.Width;
+            int x = 266;
+            if (_calcBox.Visible) { _calcBox.Left = x; x += CalcPanelW + 8; }
+            if (_nesBox.Visible) { _nesBox.Left = x; x += _nesBox.Width + 8; }
+
+            ClientSize = new Size(x + rxWidth + 8, ClientSize.Height);
             _grpRx.Width = rxWidth;
-            _grpRx.Left += show ? delta : -delta;
-            _calcBox.Visible = show;
-            btnCalc.Text = show ? "隐藏计算器" : "程序员计算器";
+            _grpRx.Left = x;
 
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             if (Right > wa.Right) Left = Math.Max(wa.Left, Left - (Right - wa.Right));
-            if (show) _calc.Focus();
+        }
+
+        private bool NesHasFocus()
+        {
+            return _nesBox != null && _nesBox.Visible && _nes.ContainsFocus;
         }
 
         private bool CalcHasFocus()
@@ -1142,6 +1188,12 @@ namespace SerialAssist
 
         private void OnTerminalKeyPress(object sender, KeyPressEventArgs e)
         {
+            // NES 有焦点时按键归模拟器，不能漏到终端里
+            if (NesHasFocus())
+            {
+                e.Handled = true;
+                return;
+            }
             // 计算器有焦点时按键归计算器，不能漏到终端里
             if (CalcHasFocus())
             {
@@ -1169,6 +1221,12 @@ namespace SerialAssist
         // 否则在终端里按 Tab 补全，焦点会跑到左侧功能区。
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            // NES 有焦点时按键归模拟器，Tab 之类正常切换焦点
+            if (NesHasFocus())
+            {
+                return base.ProcessCmdKey(ref msg, keyData);
+            }
+
             // 计算器有焦点时 Tab 正常切换焦点，不发给终端
             if (CalcHasFocus())
             {
@@ -1200,6 +1258,16 @@ namespace SerialAssist
 
         private void OnTerminalKeyDown(object sender, KeyEventArgs e)
         {
+            // NES 有焦点时按键归模拟器（手柄），不能漏到终端里
+            if (NesHasFocus())
+            {
+                if (_nes.HandleKey(e.KeyCode, true))
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+                return;
+            }
             if (CalcHasFocus())
             {
                 if (_calc.HandleKey(e.KeyCode))
@@ -1294,6 +1362,15 @@ namespace SerialAssist
                 SendText(seq);
                 _txCount += seq.Length;
                 lblTxCount.Text = "发送: " + _txCount;
+            }
+        }
+
+        private void OnTerminalKeyUp(object sender, KeyEventArgs e)
+        {
+            if (NesHasFocus())
+            {
+                _nes.HandleKey(e.KeyCode, false);
+                e.Handled = true;
             }
         }
 
@@ -1476,6 +1553,7 @@ namespace SerialAssist
         {
             _closing = true;
             StopLogging();
+            if (_nes != null) _nes.Stop();
             _authWaiting = false;
             _authEvent.Set();
             if (_sshProc != null)

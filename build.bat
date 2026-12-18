@@ -10,6 +10,11 @@ if not exist "%CSC%" (
     exit /b 1
 )
 
+rem Vendored NES core (NesCore, MIT, colinvella/EmuNes) - list its sources in a response file
+set RSP=%TEMP%\nescore_sources.rsp
+if exist "%RSP%" del /q "%RSP%"
+for /r "%~dp0nescore" %%f in (*.cs) do echo "%%f">>"%RSP%"
+
 "%CSC%" /nologo /target:winexe /optimize+ ^
     /win32icon:app.ico ^
     /out:CharlesTool.exe ^
@@ -17,7 +22,7 @@ if not exist "%CSC%" (
     /r:Renci.SshNet.dll ^
     /resource:Renci.SshNet.dll,SerialAssist.Renci.SshNet.dll ^
     /resource:app.ico,SerialAssist.app.ico ^
-    MainForm.cs ProgCalc.cs
+    @"%RSP%" MainForm.cs ProgCalc.cs NesPanel.cs
 
 if %errorlevel%==0 (
     echo BUILD OK: CharlesTool.exe
