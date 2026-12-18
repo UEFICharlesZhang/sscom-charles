@@ -306,7 +306,51 @@ namespace SerialAssist
             clock = new Stopwatch();
 
             LayoutPanel();
+            LoadDefault();
+        }
+
+        /// <summary>
+        /// 打开面板时先找程序目录 / 当前目录下的本地 ROM（默认 mario.nes），
+        /// 找到就加载它，找不到（或加载失败）才用内置演示 ROM。
+        /// 本地 ROM 只是「读」，不会被打进 exe、也不会进仓库。
+        /// </summary>
+        public void LoadDefault()
+        {
+            string path = FindLocalRom();
+            if (path != null)
+            {
+                LoadRomFile(path);
+                if (!failed) return;
+            }
             LoadDemo();
+        }
+
+        private static string FindLocalRom()
+        {
+            string[] dirs;
+            try
+            {
+                dirs = new string[] {
+                    AppDomain.CurrentDomain.BaseDirectory,
+                    Environment.CurrentDirectory
+                };
+            }
+            catch { return null; }
+
+            foreach (string dir in dirs)
+            {
+                if (string.IsNullOrEmpty(dir)) continue;
+                foreach (string name in LocalRomNames)
+                {
+                    try
+                    {
+                        string p = Path.Combine(dir, name);
+                        if (File.Exists(p)) return p;
+                    }
+                    catch { }
+                }
+            }
+            return null;
         }
 
         private Button MakeButton(string text)
@@ -344,6 +388,9 @@ namespace SerialAssist
             info.Location = new Point(pad, screen.Bottom + gap);
             info.Size = new Size(screenW, infoH);
         }
+
+        /// <summary>打开面板时优先找的本地 ROM（放在程序目录或当前目录即可，不内嵌）。</summary>
+        public static readonly string[] LocalRomNames = { "mario.nes" };
 
         // ---------------- ROM ----------------
 

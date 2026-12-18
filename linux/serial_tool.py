@@ -3174,7 +3174,7 @@ class NesPanel(tk.Frame):
         self.canvas.bind("<KeyRelease>", self._on_key_up)
         self.canvas.bind("<Button-1>", lambda e: self.canvas.focus_set())
 
-        self.load_demo()
+        self.load_default()
 
     # ---------------- ROM ----------------
     def load_rom(self, data, name):
@@ -3199,6 +3199,44 @@ class NesPanel(tk.Frame):
     def load_demo(self):
         raw = zlib.decompressobj(-15).decompress(base64.b64decode(NES_DEMO_ROM_B64))
         self.load_rom(raw, "演示 ROM")
+
+    # 打开面板时优先找的本地 ROM（放在程序目录或当前目录即可，不内嵌、不分发）
+    NES_LOCAL_ROMS = ("mario.nes",)
+
+    def find_local_rom(self):
+        dirs = []
+        try:
+            if getattr(sys, "frozen", False):
+                dirs.append(os.path.dirname(os.path.abspath(sys.executable)))
+            else:
+                dirs.append(os.path.dirname(os.path.abspath(__file__)))
+        except Exception:
+            pass
+        try:
+            dirs.append(os.getcwd())
+        except Exception:
+            pass
+        for d in dirs:
+            for name in self.NES_LOCAL_ROMS:
+                try:
+                    p = os.path.join(d, name)
+                    if os.path.isfile(p):
+                        return p
+                except Exception:
+                    pass
+        return None
+
+    def load_default(self):
+        """先找本地 ROM，找不到（或加载失败）才用内置演示 ROM。"""
+        path = self.find_local_rom()
+        if path:
+            try:
+                with open(path, "rb") as f:
+                    if self.load_rom(f.read(), os.path.basename(path)):
+                        return
+            except Exception:
+                pass
+        self.load_demo()
 
     def _load_demo_click(self):
         self.load_demo()

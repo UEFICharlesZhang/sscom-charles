@@ -16,3 +16,7 @@ linux/__pycache__/
 # python 字节码缓存
 __pycache__/
 *.pyc
+
+# 本地 NES ROM（不内嵌、不进仓库）
+mario.nes
+*.nes
