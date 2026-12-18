@@ -3048,14 +3048,56 @@ NES_MAPPER_NAMES = {
     0: "NROM", 1: "MMC1", 2: "UxROM", 3: "CNROM", 4: "MMC3",
 }
 
-# 键盘 -> 手柄
-NES_KEYMAP = {
-    "x": BTN_A, "X": BTN_A,
-    "z": BTN_B, "Z": BTN_B,
-    "Shift_L": BTN_SELECT, "Shift_R": BTN_SELECT,
-    "Return": BTN_START, "KP_Enter": BTN_START,
-    "Up": BTN_UP, "Down": BTN_DOWN, "Left": BTN_LEFT, "Right": BTN_RIGHT,
+# 手柄动作：顺序和 BTN_* 的位一一对应，界面上的「按键设置」按这个顺序列出来
+NES_ACTIONS = (
+    ("a", "A", BTN_A),
+    ("b", "B", BTN_B),
+    ("select", "Select", BTN_SELECT),
+    ("start", "Start", BTN_START),
+    ("up", "上", BTN_UP),
+    ("down", "下", BTN_DOWN),
+    ("left", "左", BTN_LEFT),
+    ("right", "右", BTN_RIGHT),
+)
+
+# 默认按键（keysym）
+NES_DEFAULT_KEYS = ("x", "z", "Shift_L", "Return", "Up", "Down", "Left", "Right")
+
+# 同一个键的左右 / 小键盘版本：直接查不到时再按这张表退一步
+NES_KEY_ALIASES = {
+    "Shift_R": "Shift_L",
+    "Control_R": "Control_L",
+    "Alt_R": "Alt_L",
+    "KP_Enter": "Return",
 }
+
+# keysym -> 界面上显示的名字
+NES_KEY_NAMES = {
+    "Shift_L": "Shift", "Shift_R": "Shift",
+    "Control_L": "Ctrl", "Control_R": "Ctrl",
+    "Alt_L": "Alt", "Alt_R": "Alt",
+    "Return": "Enter", "KP_Enter": "小键盘Enter",
+    "space": "空格",
+    "Up": "↑", "Down": "↓", "Left": "←", "Right": "→",
+    "BackSpace": "Backspace", "Delete": "Delete", "Tab": "Tab", "Escape": "Esc",
+    "minus": "-", "equal": "=", "comma": ",", "period": ".", "slash": "/",
+    "grave": "`", "bracketleft": "[", "bracketright": "]", "backslash": "\\",
+    "apostrophe": "'", "semicolon": ";",
+}
+
+
+def nes_key_name(keysym):
+    """keysym 在界面上的显示名。"""
+    if not keysym:
+        return "无"
+    name = NES_KEY_NAMES.get(keysym)
+    if name:
+        return name
+    if len(keysym) == 1:
+        return keysym.upper()
+    if keysym.startswith("KP_") and keysym[3:].isdigit():
+        return "小键盘" + keysym[3:]
+    return keysym
 
 # 预缩放调色板：每个调色板下标 -> 已经横向放大 scale 倍的 RGB 字节串
 _NES_PAL_SCALED = {}
@@ -3105,17 +3147,19 @@ class NesPanel(tk.Frame):
         self._audio_t0 = None
         self._audio_sent = 0
         self._gen = 0
+        self._keys = list(NES_DEFAULT_KEYS)
 
         bar = tk.Frame(self)
         bar.pack(fill="x")
-        self.btn_open = ttk.Button(bar, text="打开 ROM...", command=self._open_rom)
+        self.btn_open = ttk.Button(bar, text="打开 ROM", command=self._open_rom)
         self.btn_demo = ttk.Button(bar, text="演示 ROM", command=self._load_demo_click)
         self.btn_reset = ttk.Button(bar, text="重置", command=self._reset_click)
         self.btn_pause = ttk.Button(bar, text="暂停", command=self._pause_click)
         self.btn_mute = ttk.Button(bar, text="静音", command=self._mute_click)
+        self.btn_keys = ttk.Button(bar, text="按键设置", command=self._open_key_map)
         for b in (self.btn_open, self.btn_demo, self.btn_reset,
-                  self.btn_pause, self.btn_mute):
-            b.pack(side="left", expand=True, fill="x", padx=2)
+                  self.btn_pause, self.btn_mute, self.btn_keys):
+            b.pack(side="left", expand=True, fill="x", padx=1)
 
         self.canvas = tk.Canvas(self, width=NES_W * scale, height=NES_H * scale,
                                 bd=0, highlightthickness=0, bg="black", takefocus=1)
@@ -3400,23 +3444,142 @@ class NesPanel(tk.Frame):
                 self._audio_proc = None
 
     # ---------------- 按键 ----------------
+    def _index_of(self, keysym):
+        try:
+            return self._keys.index(keysym)
+        except ValueError:
+            return -1
+
+    def _action_of(self, keysym):
+        """keysym -> 动作下标；直接查不到再按别名表 / 大小写退一步。"""
+        index = self._index_of(keysym)
+        if index >= 0:
+            return index
+        alias = NES_KEY_ALIASES.get(keysym)
+        if alias is not None:
+            index = self._index_of(alias)
+            if index >= 0:
+                return index
+        # 字母键：按住 Shift 时 Tk 给的 keysym 会变成大写
+        if len(keysym) == 1 and keysym.isalpha():
+            other = keysym.lower() if keysym.isupper() else keysym.upper()
+            return self._index_of(other)
+        return -1
+
     def _on_key(self, event):
-        bit = NES_KEYMAP.get(event.keysym)
-        if bit is None:
+        index = self._action_of(event.keysym)
+        if index < 0:
             return None
-        self._btn |= bit
+        self._btn |= NES_ACTIONS[index][2]
         if self.nes is not None:
             self.nes.set_pad(0, self._btn)
         return "break"
 
     def _on_key_up(self, event):
-        bit = NES_KEYMAP.get(event.keysym)
-        if bit is None:
+        index = self._action_of(event.keysym)
+        if index < 0:
             return None
-        self._btn &= ~bit
+        self._btn &= ~NES_ACTIONS[index][2]
         if self.nes is not None:
             self.nes.set_pad(0, self._btn)
         return "break"
+
+    # ---------------- 按键映射 ----------------
+    def mapping_text(self):
+        """当前映射，两行（信息行第二、三行用）。"""
+        row1 = "  ".join("%s=%s" % (NES_ACTIONS[i][1], nes_key_name(self._keys[i]))
+                         for i in range(4))
+        row2 = "  ".join("%s=%s" % (NES_ACTIONS[i][1], nes_key_name(self._keys[i]))
+                         for i in range(4, 8))
+        return row1 + "\n" + row2
+
+    def set_key(self, action, keysym):
+        """把某个动作改成另一个键；这个键如果已经被别的动作占着，两边对调。"""
+        if action < 0 or action >= len(self._keys) or not keysym:
+            return
+        if len(keysym) == 1 and keysym.isalpha():
+            keysym = keysym.lower()
+        for i, cur in enumerate(self._keys):
+            if i != action and cur == keysym:
+                self._keys[i] = self._keys[action]
+                break
+        self._keys[action] = keysym
+        self._update_info()
+
+    def reset_keys(self):
+        self._keys = list(NES_DEFAULT_KEYS)
+        self._update_info()
+
+    def _open_key_map(self):
+        dlg = tk.Toplevel(self)
+        dlg.title("NES Key Mapping")          # 窗口标题由窗口管理器绘制，固定用 ASCII
+        dlg.transient(self.winfo_toplevel())
+        dlg.resizable(False, False)
+        state = {"capturing": -1}
+
+        body = ttk.Frame(dlg, padding=10)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="点「修改」后按下手柄要用的键（Esc 取消）",
+                  foreground="gray").grid(row=0, column=0, columnspan=3,
+                                          sticky="w", pady=(0, 8))
+
+        value_lbl = []
+        edit_btn = []
+        for i, (_key, name, _bit) in enumerate(NES_ACTIONS):
+            ttk.Label(body, text=name, width=8).grid(row=i + 1, column=0, sticky="w")
+            v = ttk.Label(body, width=16, relief="solid", borderwidth=1, anchor="w")
+            v.grid(row=i + 1, column=1, sticky="we", padx=(6, 6), pady=2)
+            b = ttk.Button(body, text="修改", width=10,
+                           command=lambda idx=i: _begin(idx))
+            b.grid(row=i + 1, column=2, pady=2)
+            value_lbl.append(v)
+            edit_btn.append(b)
+
+        def refresh():
+            for i in range(len(NES_ACTIONS)):
+                value_lbl[i].configure(text=nes_key_name(self._keys[i]))
+
+        def _begin(index):
+            state["capturing"] = index
+            for i, b in enumerate(edit_btn):
+                b.configure(text="请按键…" if i == index else "修改")
+            # 焦点移到对话框本身：否则按回车 / 空格会先触发当前聚焦的按钮
+            dlg.focus_set()
+
+        def _cancel():
+            state["capturing"] = -1
+            for b in edit_btn:
+                b.configure(text="修改")
+
+        def _on_key(event):
+            if state["capturing"] < 0:
+                return None
+            if event.keysym == "Escape":
+                _cancel()
+                return "break"
+            keysym = event.keysym
+            # 字母键统一存小写：按住 Shift 时 Tk 给的是大写
+            if len(keysym) == 1 and keysym.isalpha():
+                keysym = keysym.lower()
+            self.set_key(state["capturing"], keysym)
+            _cancel()
+            refresh()
+            return "break"
+
+        dlg.bind("<KeyPress>", _on_key)
+
+        foot = ttk.Frame(body)
+        foot.grid(row=len(NES_ACTIONS) + 1, column=0, columnspan=3,
+                  sticky="we", pady=(10, 0))
+        ttk.Button(foot, text="恢复默认",
+                   command=lambda: (self.reset_keys(), refresh())).pack(side="left")
+        ttk.Button(foot, text="关闭", command=dlg.destroy).pack(side="right")
+
+        refresh()
+        dlg.protocol("WM_DELETE_WINDOW", dlg.destroy)
+        dlg.grab_set()
+        dlg.wait_window(dlg)
+        self.canvas.focus_set()
 
     # ---------------- 提示 ----------------
     def _update_info(self):
@@ -3429,8 +3592,8 @@ class NesPanel(tk.Frame):
             return
         mapper = NES_MAPPER_NAMES.get(nes.cart.mapper, "mapper %d" % nes.cart.mapper)
         self.lbl.configure(
-            text="%s · %s · %s\n方向键=十字键  X=A  Z=B  Enter=Start  Shift=Select"
-                 % (self.rom_name, mapper, self._fps),
+            text="%s · %s · %s\n%s"
+                 % (self.rom_name, mapper, self._fps, self.mapping_text()),
             foreground="gray")
 
 class SerialTool(tk.Tk):

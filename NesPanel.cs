@@ -7,6 +7,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 
 using NesCore.Input;
@@ -203,6 +204,16 @@ namespace SerialAssist
         public const int ScreenW = 256;
         public const int ScreenH = 240;
 
+        private const int ToolH = 26;
+        private const int Gap = 6;
+        private const int InfoH = 54;
+
+        /// <summary>工具条 + 画面 + 信息行一共要多高（外框按这个高度决定放大倍数）。</summary>
+        public static int ContentHeight(int scale)
+        {
+            return ToolH + Gap + ScreenH * scale + Gap + InfoH;
+        }
+
         private const int SampleRate = 44100;
         private const int BufferSamples = 1024;
         private const int MaxQueuedSamples = BufferSamples * 8;
@@ -227,6 +238,7 @@ namespace SerialAssist
         private readonly Button btnReset;
         private readonly Button btnPause;
         private readonly Button btnMute;
+        private readonly Button btnKeys;
 
         private readonly byte[] pixels = new byte[ScreenW * ScreenH * 4];
         private readonly Bitmap bitmap;
@@ -234,6 +246,14 @@ namespace SerialAssist
 
         // 手柄按键：A B Select Start Up Down Left Right
         private readonly bool[] buttons = new bool[8];
+
+        // 按键映射：下标和 buttons[] / ActionNames[] 一致，可以在「按键设置」里改
+        private static readonly string[] ActionNames = { "A", "B", "Select", "Start", "上", "下", "左", "右" };
+        private static readonly Keys[] DefaultKeys = {
+            Keys.X, Keys.Z, Keys.ShiftKey, Keys.Enter,
+            Keys.Up, Keys.Down, Keys.Left, Keys.Right
+        };
+        private readonly Keys[] keymap = new Keys[8];
 
         private NesCore.Console nes;
         private Joypad pad;
@@ -256,18 +276,21 @@ namespace SerialAssist
             bitmap = new Bitmap(ScreenW, ScreenH, PixelFormat.Format32bppRgb);
             screen = new NesScreen(scale);
             screen.Frame = bitmap;
+            Array.Copy(DefaultKeys, keymap, keymap.Length);
 
-            btnOpen = MakeButton("打开 ROM...");
+            btnOpen = MakeButton("打开 ROM");
             btnDemo = MakeButton("演示 ROM");
             btnReset = MakeButton("重置");
             btnPause = MakeButton("暂停");
             btnMute = MakeButton("静音");
+            btnKeys = MakeButton("按键设置");
 
             btnOpen.Click += OnOpenRom;
             btnDemo.Click += (s, e) => { LoadDemo(); screen.Focus(); };
             btnReset.Click += (s, e) => { ResetConsole(); screen.Focus(); };
             btnPause.Click += (s, e) => { SetPaused(!paused); screen.Focus(); };
             btnMute.Click += (s, e) => { SetMuted(!muted); screen.Focus(); };
+            btnKeys.Click += OnKeyMap;
 
             info = new Label
             {
@@ -276,7 +299,7 @@ namespace SerialAssist
                 ForeColor = Color.DimGray
             };
 
-            Controls.AddRange(new Control[] { btnOpen, btnDemo, btnReset, btnPause, btnMute, screen, info });
+            Controls.AddRange(new Control[] { btnOpen, btnDemo, btnReset, btnPause, btnMute, btnKeys, screen, info });
 
             timer = new Timer { Interval = 15 };
             timer.Tick += OnTick;
@@ -300,17 +323,17 @@ namespace SerialAssist
         private void LayoutPanel()
         {
             int pad = 8;
-            int toolH = 26;
-            int gap = 6;
-            int infoH = 38;
+            int toolH = ToolH;
+            int gap = Gap;
+            int infoH = InfoH;
             int screenW = ScreenW * scale;
             int screenH = ScreenH * scale;
             int contentH = toolH + gap + screenH + gap + infoH;
             int top = Math.Max(pad, (Height - contentH) / 2);
 
-            int count = 5;
+            int count = 6;
             int bw = (screenW - gap * (count - 1)) / count;
-            Button[] bar = new Button[] { btnOpen, btnDemo, btnReset, btnPause, btnMute };
+            Button[] bar = new Button[] { btnOpen, btnDemo, btnReset, btnPause, btnMute, btnKeys };
             for (int i = 0; i < bar.Length; i++)
             {
                 bar[i].Location = new Point(pad + i * (bw + gap), top);
@@ -416,8 +439,7 @@ namespace SerialAssist
         {
             string mapper = cartridge.Map != null ? cartridge.Map.Name : ("mapper " + cartridge.MapperId);
             info.ForeColor = Color.DimGray;
-            info.Text = romName + " · " + mapper + " · " + fpsText + "\r\n" +
-                        "方向键=十字键  X=A  Z=B  Enter=Start  Shift=Select";
+            info.Text = romName + " · " + mapper + " · " + fpsText + "\r\n" + MappingText();
         }
 
         private void Fail(string message)
@@ -555,20 +577,236 @@ namespace SerialAssist
         public bool HandleKey(Keys key, bool down)
         {
             int index = -1;
-            switch (key)
+            for (int i = 0; i < keymap.Length; i++)
             {
-                case Keys.X: index = 0; break;
-                case Keys.Z: index = 1; break;
-                case Keys.ShiftKey: index = 2; break;
-                case Keys.Enter: index = 3; break;
-                case Keys.Up: index = 4; break;
-                case Keys.Down: index = 5; break;
-                case Keys.Left: index = 6; break;
-                case Keys.Right: index = 7; break;
+                if (keymap[i] == key) { index = i; break; }
             }
             if (index < 0) return false;
             buttons[index] = down;
             return true;
+        }
+
+        // ---------------- 按键映射 ----------------
+
+        /// <summary>按键的显示名（界面和信息行里用）。</summary>
+        public static string KeyName(Keys key)
+        {
+            switch (key)
+            {
+                case Keys.None: return "无";
+                case Keys.Enter: return "Enter";
+                case Keys.ShiftKey: return "Shift";
+                case Keys.ControlKey: return "Ctrl";
+                case Keys.Menu: return "Alt";
+                case Keys.Space: return "空格";
+                case Keys.Up: return "↑";
+                case Keys.Down: return "↓";
+                case Keys.Left: return "←";
+                case Keys.Right: return "→";
+                case Keys.Back: return "Backspace";
+                case Keys.Delete: return "Delete";
+                case Keys.Tab: return "Tab";
+                case Keys.Escape: return "Esc";
+                case Keys.OemMinus: return "-";
+                case Keys.Oemplus: return "=";
+                case Keys.Oemcomma: return ",";
+                case Keys.OemPeriod: return ".";
+                case Keys.OemQuestion: return "/";
+                case Keys.Oemtilde: return "`";
+                case Keys.OemOpenBrackets: return "[";
+                case Keys.OemCloseBrackets: return "]";
+                case Keys.OemPipe: return "\\";
+                case Keys.OemQuotes: return "'";
+                case Keys.OemSemicolon: return ";";
+            }
+            if (key >= Keys.D0 && key <= Keys.D9) return ((char)('0' + (key - Keys.D0))).ToString();
+            if (key >= Keys.NumPad0 && key <= Keys.NumPad9) return "小键盘" + (key - Keys.NumPad0);
+            return key.ToString();
+        }
+
+        /// <summary>当前映射的一行文字（信息行第二、三行用）。</summary>
+        public string MappingText()
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < keymap.Length; i++)
+            {
+                if (i == 4) sb.Append("\r\n");
+                else if (i > 0) sb.Append("  ");
+                sb.Append(ActionNames[i]).Append("=").Append(KeyName(keymap[i]));
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>把某个动作改成另一个键；这个键如果已经被别的动作占着，两边对调。</summary>
+        public void SetKey(int action, Keys key)
+        {
+            if (action < 0 || action >= keymap.Length) return;
+            if (key == Keys.None) return;
+            for (int i = 0; i < keymap.Length; i++)
+            {
+                if (i != action && keymap[i] == key)
+                {
+                    keymap[i] = keymap[action];
+                    break;
+                }
+            }
+            keymap[action] = key;
+            RefreshInfo();
+        }
+
+        public void ResetKeys()
+        {
+            Array.Copy(DefaultKeys, keymap, keymap.Length);
+            RefreshInfo();
+        }
+
+        public Keys GetKey(int action)
+        {
+            if (action < 0 || action >= keymap.Length) return Keys.None;
+            return keymap[action];
+        }
+
+        private void RefreshInfo()
+        {
+            if (current != null && !failed) UpdateInfo(current);
+        }
+
+        private void OnKeyMap(object sender, EventArgs e)
+        {
+            using (KeyMapDialog dlg = new KeyMapDialog(this))
+                dlg.ShowDialog(FindForm());
+            screen.Focus();
+        }
+
+        // 「按键设置」对话框：每行一个动作，点「修改」后按下手柄要用的键
+        private sealed class KeyMapDialog : Form
+        {
+            private readonly NesPanel owner;
+            private readonly Label[] values = new Label[8];
+            private readonly Button[] edits = new Button[8];
+            private int capturing = -1;
+
+            public KeyMapDialog(NesPanel panel)
+            {
+                owner = panel;
+                Text = "NES Key Mapping";
+                FormBorderStyle = FormBorderStyle.FixedDialog;
+                StartPosition = FormStartPosition.CenterParent;
+                MinimizeBox = false;
+                MaximizeBox = false;
+                ShowInTaskbar = false;
+
+                int pad = 12;
+                int width = 330;
+                int rowH = 28;
+                int y = pad;
+
+                Label hint = new Label
+                {
+                    Text = "点「修改」后按下手柄要用的键（Esc 取消）",
+                    AutoSize = false,
+                    Size = new Size(width - pad * 2, 20),
+                    Location = new Point(pad, y),
+                    ForeColor = Color.DimGray
+                };
+                Controls.Add(hint);
+                y += 28;
+
+                for (int i = 0; i < 8; i++)
+                {
+                    Label name = new Label
+                    {
+                        Text = ActionNames[i],
+                        AutoSize = false,
+                        Size = new Size(80, 22),
+                        Location = new Point(pad, y + 3),
+                        TextAlign = ContentAlignment.MiddleLeft
+                    };
+                    values[i] = new Label
+                    {
+                        AutoSize = false,
+                        Size = new Size(130, 22),
+                        Location = new Point(pad + 86, y + 3),
+                        TextAlign = ContentAlignment.MiddleLeft,
+                        BorderStyle = BorderStyle.FixedSingle
+                    };
+                    edits[i] = new Button
+                    {
+                        Text = "修改",
+                        Size = new Size(80, 24),
+                        Location = new Point(pad + 226, y + 1)
+                    };
+                    int index = i;
+                    edits[i].Click += delegate(object s, EventArgs e) { BeginCapture(index); };
+                    Controls.Add(name);
+                    Controls.Add(values[i]);
+                    Controls.Add(edits[i]);
+                    y += rowH;
+                }
+
+                Button reset = new Button
+                {
+                    Text = "恢复默认",
+                    Size = new Size(90, 26),
+                    Location = new Point(pad, y + 8)
+                };
+                reset.Click += delegate(object s, EventArgs e)
+                {
+                    CancelCapture();
+                    owner.ResetKeys();
+                    RefreshValues();
+                };
+                Button close = new Button
+                {
+                    Text = "关闭",
+                    Size = new Size(90, 26),
+                    Location = new Point(width - pad - 90, y + 8)
+                };
+                close.Click += delegate(object s, EventArgs e) { Close(); };
+                Controls.Add(reset);
+                Controls.Add(close);
+
+                ClientSize = new Size(width, y + 8 + 26 + pad);
+                AcceptButton = close;
+                RefreshValues();
+            }
+
+            private void BeginCapture(int index)
+            {
+                capturing = index;
+                for (int i = 0; i < edits.Length; i++)
+                    edits[i].Text = (i == index) ? "请按键…" : "修改";
+                edits[index].Focus();
+            }
+
+            private void CancelCapture()
+            {
+                capturing = -1;
+                for (int i = 0; i < edits.Length; i++) edits[i].Text = "修改";
+            }
+
+            private void RefreshValues()
+            {
+                for (int i = 0; i < values.Length; i++)
+                    values[i].Text = KeyName(owner.keymap[i]);
+            }
+
+            // 捕获状态下所有按键都归对话框：Esc 取消，其余的记成新的映射
+            protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+            {
+                if (capturing < 0) return base.ProcessCmdKey(ref msg, keyData);
+
+                Keys code = keyData & Keys.KeyCode;
+                if (code == Keys.Escape)
+                {
+                    CancelCapture();
+                    return true;
+                }
+                owner.SetKey(capturing, code);
+                CancelCapture();
+                RefreshValues();
+                return true;
+            }
         }
 
         private void OnOpenRom(object sender, EventArgs e)

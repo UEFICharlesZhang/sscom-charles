@@ -355,7 +355,7 @@ namespace SerialAssist
 
             // ---- NES 模拟器：同样嵌在控制区和接收区之间，默认隐藏 ----
             // 画面按整数倍放大；左侧功能区够高就用 2 倍，否则退回 1 倍
-            int nesScale = (pnlLeft.Height - 20 >= 26 + 6 + 240 * 2 + 6 + 38) ? 2 : 1;
+            int nesScale = (pnlLeft.Height - 20 >= NesPanel.ContentHeight(2)) ? 2 : 1;
             int nesW = 8 + NesPanel.ScreenW * nesScale + 8;
             _nesBox = new GroupBox
             {
