@@ -1394,8 +1394,10 @@ class SerialTool(tk.Tk):
         main.pack(fill="both", expand=True)
 
         # ---------- 左侧控制面板 ----------
+        # 高度固定（见 _freeze_columns）：只钉在上边缘，不随窗口拉伸
         left = tk.Frame(main, bd=1, relief="solid")
-        left.pack(side="left", fill="y", padx=(0, 8))
+        left.pack(side="left", padx=(0, 8), anchor="n")
+        self.left_frame = left
 
         # 串口设置
         gb1 = ttk.LabelFrame(left, text="串口设置", padding=6)
@@ -1519,8 +1521,8 @@ class SerialTool(tk.Tk):
 
         # ---------- 程序员计算器：嵌在控制区和接收区之间，默认隐藏 ----------
         # 外框和左侧功能区一样（ttk.LabelFrame），里面再放无框的面板。
-        # 外框和左侧功能区一样 fill="y"：同一个上边缘、同一个下边缘；
-        # 面板内部各区块尺寸固定、三栏整体居中，窗口怎么变元素都不会散开
+        # 外框高度和左侧功能区一样固定（见 _freeze_columns）：同一个上边缘、同一个下边缘，
+        # 窗口怎么变都不会被拉长，里面的元素也就不会散开
         self.calc_box = ttk.LabelFrame(main, text="程序员计算器", padding=6)
         self.calc = CalcFrame(self.calc_box, self.mono_family, self.ui_family)
         self.calc.pack(fill="both", expand=True)
@@ -1568,8 +1570,26 @@ class SerialTool(tk.Tk):
             self.txt.configure(height=new_rows)
             self.update_idletasks()
 
+        self._freeze_columns()
+
         self.minsize(600, self.winfo_reqheight())
         self.geometry("%dx%d" % (self.winfo_reqwidth(), self.winfo_reqheight()))
+
+    # 左侧功能区和计算器外框：高度固定成初始列高（两者取同一个值，上下边缘对齐），
+    # 只钉在上边缘 —— 窗口拉高拉矮都不会再跟着变，只有接收区跟着伸缩
+    def _freeze_columns(self):
+        self.update_idletasks()
+        h = max(self.left_frame.winfo_reqheight(),
+                self.calc_box.winfo_reqheight(),
+                self.right_frame.winfo_reqheight())
+        # 关掉几何传播后必须把宽高一起写死，否则请求尺寸会退回默认的 1×1
+        lw = self.left_frame.winfo_reqwidth()
+        cw = self.calc_box.winfo_reqwidth()
+        self.left_frame.pack_propagate(False)
+        self.left_frame.configure(width=lw, height=h)
+        self.calc_box.pack_propagate(False)
+        self.calc_box.configure(width=cw, height=h)
+        self.update_idletasks()
 
     # 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
     def _toggle_calc(self):
@@ -1579,8 +1599,8 @@ class SerialTool(tk.Tk):
             self.calc_visible = False
             focus = self.txt
         else:
-            # 和左侧功能区一样 fill="y"：外框上下边缘和左侧功能区对齐
-            self.calc_box.pack(side="left", fill="y", padx=(0, 8),
+            # 高度已固定、只钉在上边缘：外框上下边缘和左侧功能区对齐
+            self.calc_box.pack(side="left", padx=(0, 8), anchor="n",
                                before=self.right_frame)
             self.btn_calc.configure(text="隐藏计算器")
             self.calc_visible = True
