@@ -1575,13 +1575,13 @@ class SerialTool(tk.Tk):
         self.minsize(600, self.winfo_reqheight())
         self.geometry("%dx%d" % (self.winfo_reqwidth(), self.winfo_reqheight()))
 
-    # 左侧功能区和计算器外框：高度固定成初始列高（两者取同一个值，上下边缘对齐），
-    # 只钉在上边缘 —— 窗口拉高拉矮都不会再跟着变，只有接收区跟着伸缩
+    # 左侧功能区和计算器外框：高度固定成「各自内容所需的高度」（两者取同一个值，上下边缘对齐），
+    # 只钉在上边缘 —— 窗口拉高拉矮都不会再跟着变，只有接收区跟着伸缩。
+    # 不取接收区的高度：否则两块里面会留出大片空白
     def _freeze_columns(self):
         self.update_idletasks()
         h = max(self.left_frame.winfo_reqheight(),
-                self.calc_box.winfo_reqheight(),
-                self.right_frame.winfo_reqheight())
+                self.calc_box.winfo_reqheight())
         # 关掉几何传播后必须把宽高一起写死，否则请求尺寸会退回默认的 1×1
         lw = self.left_frame.winfo_reqwidth()
         cw = self.calc_box.winfo_reqwidth()
