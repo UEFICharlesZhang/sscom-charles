@@ -95,6 +95,9 @@ namespace SerialAssist
         private TermScreen _termScreen = new TermScreen();
         private bool _termDirty = false;
         private System.Windows.Forms.Timer _termTimer;
+        // 选区 / 右键菜单开着期间攒下来的 HEX 行
+        private readonly System.Collections.Generic.List<string> _pendingHex =
+            new System.Collections.Generic.List<string>();
 
         private ToolStripStatusLabel lblRxCount;
         private ToolStripStatusLabel lblTxCount;
@@ -1011,7 +1014,9 @@ namespace SerialAssist
                 }
                 sb.Append("\r\n");
                 string line = sb.ToString();
-                AppendToReceive(line);
+                // 选区 / 右键菜单开着时先攒着，AppendText 会把选区冲掉
+                if (HoldReceive()) _pendingHex.Add(line);
+                else AppendToReceive(line);
                 WriteLog(line);
             }
             else
@@ -1019,9 +1024,14 @@ namespace SerialAssist
                 string s = Decode(buf, length);
                 WriteLog(s);
                 ProcessTerminal(s);
+                if (HoldReceive())
+                {
+                    // 网格照常更新，只是不重绘，等选区 / 菜单收起来再补
+                    _termDirty = true;
+                }
                 // small chunks (keystroke echo): render immediately for responsiveness;
                 // large streams fall back to the throttled timer
-                if (_renderWatch.ElapsedMilliseconds >= 30)
+                else if (_renderWatch.ElapsedMilliseconds >= 30)
                 {
                     _renderWatch.Restart();
                     RenderTerminal();
@@ -1169,9 +1179,28 @@ namespace SerialAssist
 
         private void OnTerminalTick(object sender, EventArgs e)
         {
+            if (HoldReceive()) return;
+
+            // 攒下来的 HEX 行
+            if (_pendingHex.Count > 0)
+            {
+                for (int i = 0; i < _pendingHex.Count; i++) AppendToReceive(_pendingHex[i]);
+                _pendingHex.Clear();
+            }
+
             if (!_termDirty) return;
             _termDirty = false;
             RenderTerminal();
+        }
+
+        // 有选区、或者右键菜单正开着时，接收区先不刷新。
+        // 刷新是整块换 Rtf（HEX 模式是 AppendText），会把选区冲掉，菜单也可能被顶掉，
+        // 于是右键「复制」和 Ctrl+C 都拿不到文字。选区一消失，下一个 tick 就会把攒下的内容补上。
+        private bool HoldReceive()
+        {
+            if (txtReceive.SelectionLength > 0) return true;
+            ContextMenuStrip ctx = txtReceive.ContextMenuStrip;
+            return ctx != null && ctx.Visible;
         }
 
         private bool TerminalKeyActive()
