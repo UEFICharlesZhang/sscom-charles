@@ -258,7 +258,7 @@ namespace SerialAssist
                 n.Add("端口号", r.UiNumber != 0 ? r.UiNumber.ToString(CultureInfo.InvariantCulture) : "");
                 n.Add("位置", r.Location);
                 if (r.HasProblem)
-                    n.Add("问题代码", string.Format("0x{0:X8}（设备有问题）", r.ProblemCode));
+                    n.Add("问题代码", string.Format("0x{0:X8}", r.ProblemCode));
                 nodes[r.InstanceId] = n;
             }
 
@@ -323,12 +323,12 @@ namespace SerialAssist
                 n.Add("VEN:DEV", VenDev(r));
                 n.Add("位置", r.Location);
                 if (r.BusNumber != 0 || r.Address != 0)
-                    n.Add("总线/地址", string.Format("bus {0}, 地址 0x{1:X}", r.BusNumber, r.Address));
+                    n.Add("总线/地址", string.Format("bus {0}, address 0x{1:X}", r.BusNumber, r.Address));
                 if (r.HasLink)
-                    n.Add("PCIe 链路", string.Format("当前 {0} x{1} / 最大 {2} x{3}",
+                    n.Add("PCIe 链路", string.Format("current {0} x{1} / max {2} x{3}",
                         LinkSpeed(r.CurSpeed), r.CurWidth, LinkSpeed(r.MaxSpeed), r.MaxWidth));
                 if (r.HasProblem)
-                    n.Add("问题代码", string.Format("0x{0:X8}（设备有问题）", r.ProblemCode));
+                    n.Add("问题代码", string.Format("0x{0:X8}", r.ProblemCode));
                 root.Children.Add(n);
             }
             return root;
@@ -354,16 +354,17 @@ namespace SerialAssist
             return r.Name;
         }
 
+        // DEVPKEY_PciDevice_*LinkSpeed 的取值（1..6 = Gen1..Gen6），附原始数值
         private static string LinkSpeed(uint v)
         {
             switch (v)
             {
-                case 1: return "Gen1 2.5GT/s";
-                case 2: return "Gen2 5.0GT/s";
-                case 3: return "Gen3 8.0GT/s";
-                case 4: return "Gen4 16.0GT/s";
-                case 5: return "Gen5 32.0GT/s";
-                case 6: return "Gen6 64.0GT/s";
+                case 1: return "Gen1 2.5GT/s (1)";
+                case 2: return "Gen2 5.0GT/s (2)";
+                case 3: return "Gen3 8.0GT/s (3)";
+                case 4: return "Gen4 16.0GT/s (4)";
+                case 5: return "Gen5 32.0GT/s (5)";
+                case 6: return "Gen6 64.0GT/s (6)";
                 default: return v == 0 ? "-" : ("0x" + v.ToString("X"));
             }
         }

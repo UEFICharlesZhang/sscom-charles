@@ -1260,45 +1260,52 @@ class CalcFrame(tk.Frame):
 # ==================================================================
 # 设备信息（USB / PCIe）：直接读 sysfs，不依赖 lsusb / lspci，也不需要 root
 # ==================================================================
+# 类别 / 速度 / PCI 类名一律用规范里的原始英文名，不翻译（和 Windows 版保持一致）
 USB_CLASS_NAMES = {
-    0x00: "由接口决定", 0x01: "音频", 0x02: "通信设备 (CDC)", 0x03: "人机接口 (HID)",
-    0x05: "物理接口", 0x06: "图像", 0x07: "打印机", 0x08: "大容量存储",
-    0x09: "集线器", 0x0A: "CDC 数据", 0x0B: "智能卡", 0x0D: "内容安全",
-    0x0E: "视频", 0x0F: "个人医疗", 0x10: "音视频", 0x11: "Billboard",
-    0x12: "USB Type-C 桥", 0xDC: "诊断", 0xE0: "无线控制器",
-    0xEF: "杂项", 0xFE: "应用专用", 0xFF: "厂商自定义",
+    0x00: "USB_DEVICE_CLASS_RESERVED", 0x01: "Audio",
+    0x02: "Communications and CDC Control", 0x03: "Human Interface Device",
+    0x05: "Physical Interface", 0x06: "Image", 0x07: "Printer", 0x08: "Mass Storage",
+    0x09: "Hub", 0x0A: "CDC Data", 0x0B: "Smart Card", 0x0D: "Content Security",
+    0x0E: "Video", 0x0F: "Personal Healthcare", 0x10: "Audio/Video", 0x11: "Billboard",
+    0x12: "USB Type-C Bridge", 0xDC: "Diagnostic Device", 0xE0: "Wireless Controller",
+    0xEF: "Miscellaneous", 0xFE: "Application Specific", 0xFF: "Vendor Specific",
 }
 
 USB_SPEED_NAMES = {
-    "1.5": "低速 Low-Speed", "12": "全速 Full-Speed", "480": "高速 High-Speed",
-    "5000": "超速 SuperSpeed", "10000": "超速+ SuperSpeed+ 10G",
-    "20000": "超速+ SuperSpeed+ 20G",
+    "1.5": "Low-Speed", "12": "Full-Speed", "480": "High-Speed",
+    "5000": "SuperSpeed", "10000": "SuperSpeedPlus 10G", "20000": "SuperSpeedPlus 20G",
 }
 
 # PCI 基础类（class >> 16）
 PCI_CLASS_NAMES = {
-    0x00: "未分类", 0x01: "大容量存储", 0x02: "网络", 0x03: "显示",
-    0x04: "多媒体", 0x05: "内存", 0x06: "桥", 0x07: "通信",
-    0x08: "通用系统外设", 0x09: "输入", 0x0A: "扩展坞", 0x0B: "处理器",
-    0x0C: "串行总线", 0x0D: "无线", 0x0E: "智能 I/O", 0x0F: "卫星通信",
-    0x10: "加密", 0x11: "信号处理", 0x12: "处理加速器", 0x13: "非必要仪器",
-    0x40: "协处理器", 0xFF: "未分配",
+    0x00: "Unclassified", 0x01: "Mass Storage Controller", 0x02: "Network Controller",
+    0x03: "Display Controller", 0x04: "Multimedia Controller", 0x05: "Memory Controller",
+    0x06: "Bridge", 0x07: "Simple Communication Controller",
+    0x08: "Base System Peripheral", 0x09: "Input Device Controller",
+    0x0A: "Docking Station", 0x0B: "Processor", 0x0C: "Serial Bus Controller",
+    0x0D: "Wireless Controller", 0x0E: "Intelligent I/O Controller",
+    0x0F: "Satellite Communication Controller", 0x10: "Encryption Controller",
+    0x11: "Signal Processing Controller", 0x12: "Processing Accelerator",
+    0x13: "Non-Essential Instrumentation", 0x40: "Coprocessor", 0xFF: "Unassigned",
 }
 
 # 常见的 (基础类, 子类)
 PCI_SUBCLASS_NAMES = {
-    (0x01, 0x00): "SCSI 存储控制器", (0x01, 0x01): "IDE", (0x01, 0x04): "RAID",
-    (0x01, 0x06): "SATA", (0x01, 0x08): "NVMe", (0x01, 0x80): "其它存储",
-    (0x02, 0x00): "以太网", (0x02, 0x80): "其它网络",
-    (0x03, 0x00): "VGA", (0x03, 0x01): "XGA", (0x03, 0x02): "3D 控制器",
-    (0x03, 0x80): "其它显示",
-    (0x04, 0x00): "视频", (0x04, 0x01): "音频", (0x04, 0x03): "音频设备",
-    (0x06, 0x00): "主机桥", (0x06, 0x01): "ISA 桥", (0x06, 0x04): "PCI-to-PCI 桥",
-    (0x06, 0x80): "其它桥",
-    (0x08, 0x00): "中断控制器", (0x08, 0x01): "DMA 控制器", (0x08, 0x02): "定时器",
-    (0x08, 0x03): "RTC", (0x08, 0x05): "SD 主机控制器", (0x08, 0x80): "其它系统外设",
-    (0x0C, 0x00): "FireWire", (0x0C, 0x03): "USB 控制器", (0x0C, 0x05): "SMBus",
-    (0x0C, 0x07): "InfiniBand", (0x0C, 0x09): "CAN", (0x0C, 0x80): "其它串行总线",
+    (0x01, 0x00): "SCSI Storage Controller", (0x01, 0x01): "IDE", (0x01, 0x04): "RAID",
+    (0x01, 0x06): "SATA", (0x01, 0x08): "NVM", (0x01, 0x80): "Other Storage Controller",
+    (0x02, 0x00): "Ethernet Controller", (0x02, 0x80): "Other Network Controller",
+    (0x03, 0x00): "VGA Controller", (0x03, 0x01): "XGA Controller",
+    (0x03, 0x02): "3D Controller", (0x03, 0x80): "Other Display Controller",
+    (0x04, 0x00): "Video Controller", (0x04, 0x01): "Audio Controller",
+    (0x04, 0x03): "Audio Device",
+    (0x06, 0x00): "Host Bridge", (0x06, 0x01): "ISA Bridge", (0x06, 0x04): "PCI-to-PCI Bridge",
+    (0x06, 0x80): "Other Bridge",
+    (0x08, 0x00): "Interrupt Controller", (0x08, 0x01): "DMA Controller",
+    (0x08, 0x02): "Timer", (0x08, 0x03): "RTC Controller",
+    (0x08, 0x05): "SD Host Controller", (0x08, 0x80): "Other Base System Peripheral",
+    (0x0C, 0x00): "FireWire (IEEE 1394)", (0x0C, 0x03): "USB Controller",
+    (0x0C, 0x05): "SMBus Controller", (0x0C, 0x07): "InfiniBand Controller",
+    (0x0C, 0x09): "CAN Controller", (0x0C, 0x80): "Other Serial Bus Controller",
 }
 
 _IDS_CACHE = {}
@@ -1659,8 +1666,8 @@ class DevFrame(tk.Frame):
             sub_cls = (cls_num >> 8) & 0xFF
             cls_text = "0x%06X  %s / %s" % (
                 cls_num,
-                PCI_CLASS_NAMES.get(base_cls, "未知"),
-                PCI_SUBCLASS_NAMES.get((base_cls, sub_cls), "子类 0x%02X" % sub_cls))
+                PCI_CLASS_NAMES.get(base_cls, "Unknown"),
+                PCI_SUBCLASS_NAMES.get((base_cls, sub_cls), "subclass 0x%02X" % sub_cls))
         else:
             cls_text = ""
 
@@ -1672,7 +1679,7 @@ class DevFrame(tk.Frame):
         if cur_s or max_s:
             cur = ("%s x%s" % (cur_s, cur_w)).strip() if cur_s else "-"
             mx = ("%s x%s" % (max_s, max_w)).strip() if max_s else "-"
-            link = "当前 %s / 最大 %s" % (cur, mx)
+            link = "current %s / max %s" % (cur, mx)
 
         bars = []
         for i, line in enumerate(_sysfs_read(d + "/resource").splitlines()):

@@ -11,6 +11,11 @@
    - **Windows · 深度扫描**：直接对主机控制器和每个 hub 下发 `usbioctl.h` 的 IOCTL，拿到 USBView 那一层的东西：
      每个端口的连接状态、协商速度、设备地址、是否 hub、供电方式、连接器（能认出 Type-C），
      以及设备 / 配置 / 接口 / 端点 / 字符串 / BOS 描述符。
+     **原因信息不翻译**：端口连接状态直接给 `usbioctl.h` 的 `USB_CONNECTION_STATUS` 原始枚举名 + 数值
+     （如 `DeviceFailedEnumeration (2)`、`DeviceNotEnoughPower (5)`），打开设备 / 下发 IOCTL 失败
+     也只给原始 API 名 + Win32 错误码，方便和 USBView、微软文档逐字对照。
+     速度、Hub 类型、USB 类别、端点类型、供电方式、BOS 能力名、端口连接器标志同样改成
+     头文件 / 规范里的原始英文名 + 原始数值，界面只保留字段名是中文
      **实测 Windows 11 上普通用户就能扫**，不用提权；只有真的被拒绝访问时才拉起提权子进程
      （`--usb-deep-scan`）重跑，UAC 点取消就只提示
    - **Linux**：直接读 `/sys/bus/usb` 和 `/sys/bus/pci`，不需要 root，也不需要 `lsusb` / `lspci`；

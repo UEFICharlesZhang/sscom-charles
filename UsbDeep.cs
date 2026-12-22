@@ -112,7 +112,8 @@ namespace SerialAssist
             if (hcPaths.Count == 0)
             {
                 DevNode n = new DevNode("没有找到 USB 主机控制器");
-                n.Add("提示", "枚举 GUID_DEVINTERFACE_USB_HOST_CONTROLLER 失败，或者机器上没有 USB 控制器");
+                // 原因一律不翻译：给原始 API 名 / 错误码，方便和 USBView、微软文档对照
+                n.Add("原因", "SetupDiGetClassDevs(GUID_DEVINTERFACE_USB_HOST_CONTROLLER) returned no device interface");
                 top.Children.Add(n);
                 accessDenied = _accessDenied;
                 return roots;
@@ -136,8 +137,8 @@ namespace SerialAssist
             if (h == INVALID_HANDLE)
             {
                 int err = Marshal.GetLastWin32Error();
-                hc.Text = "主机控制器（无法打开）";
-                hc.Add("错误", "CreateFile 失败，Win32 错误 " + err + "（5 = 拒绝访问，需要管理员）");
+                hc.Text = "主机控制器（CreateFile failed）";
+                hc.Add("错误", "CreateFile failed, Win32 error " + err);
                 if (err == 5) _accessDenied = true;
                 return hc;
             }
@@ -165,7 +166,7 @@ namespace SerialAssist
                 hc.Add("根 hub", rootHub);
                 if (string.IsNullOrEmpty(rootHub))
                 {
-                    hc.Add("提示", "根 hub 已移除或已停止");
+                    hc.Add("原因", "IOCTL_USB_GET_ROOT_HUB_NAME returned no name");
                     return hc;
                 }
                 EnumerateHub(hc, rootHub, null, byDriver, true);
@@ -187,9 +188,9 @@ namespace SerialAssist
             if (h == INVALID_HANDLE)
             {
                 int err = Marshal.GetLastWin32Error();
-                DevNode e = new DevNode("无法打开 hub");
+                DevNode e = new DevNode("hub（CreateFile failed）");
                 e.Add("设备路径", devName);
-                e.Add("错误", "CreateFile 失败，Win32 错误 " + err);
+                e.Add("错误", "CreateFile failed, Win32 error " + err);
                 if (err == 5) _accessDenied = true;
                 parent.Children.Add(e);
                 return;
@@ -203,9 +204,9 @@ namespace SerialAssist
                 if (!DeviceIoControl(h, IOCTL_USB_GET_NODE_INFORMATION, info, info.Length,
                         info, info.Length, out n, IntPtr.Zero) || n < NODE_INFO_SIZE)
                 {
-                    DevNode e = new DevNode("无法读取 hub 信息");
+                    DevNode e = new DevNode("hub（IOCTL_USB_GET_NODE_INFORMATION failed）");
                     e.Add("设备路径", devName);
-                    e.Add("错误", "IOCTL_USB_GET_NODE_INFORMATION 失败，Win32 错误 " + Marshal.GetLastWin32Error());
+                    e.Add("错误", "IOCTL_USB_GET_NODE_INFORMATION failed, Win32 error " + Marshal.GetLastWin32Error());
                     parent.Children.Add(e);
                     return;
                 }
@@ -230,12 +231,12 @@ namespace SerialAssist
                     hub.Add("实例 ID", props.InstanceId);
                     if (props.HwIds.Count > 0) hub.Add("硬件 ID", string.Join(" | ", props.HwIds.ToArray()));
                 }
-                hub.Add("描述符", string.Format("长度 {0}，类型 0x{1:X2}", descLen, descType));
+                hub.Add("描述符", string.Format("bDescriptorLength {0}, bDescriptorType 0x{1:X2}", descLen, descType));
                 hub.Add("端口数", numPorts.ToString(CultureInfo.InvariantCulture));
                 hub.Add("特性", DecodeHubCharacteristics(hubChar));
                 hub.Add("上电到稳定", (powerOnToGood * 2).ToString(CultureInfo.InvariantCulture) + " ms");
                 hub.Add("控制电流", controlCurrent.ToString(CultureInfo.InvariantCulture) + " mA");
-                hub.Add("供电方式", busPowered ? "总线供电" : "自供电");
+                hub.Add("供电方式", busPowered ? "Bus-Powered (HubIsBusPowered = 1)" : "Self-Powered (HubIsBusPowered = 0)");
 
                 // Vista+：hub 能力
                 byte[] cap = new byte[4];
@@ -284,16 +285,16 @@ namespace SerialAssist
                     if (!DeviceIoControl(hHub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION,
                             conn, conn.Length, conn, conn.Length, out n, IntPtr.Zero))
                     {
-                        port.Text = "[端口 " + idx + "] 无法读取";
-                        port.Add("错误", "GET_NODE_CONNECTION_INFORMATION(_EX) 失败，Win32 错误 "
+                        port.Text = "[端口 " + idx + "] IOCTL failed";
+                        port.Add("错误", "IOCTL_USB_GET_NODE_CONNECTION_INFORMATION(_EX) failed, Win32 error "
                             + Marshal.GetLastWin32Error());
                         continue;
                     }
                 }
                 if (n < CONN_INFO_SIZE)
                 {
-                    port.Text = "[端口 " + idx + "] 返回数据太短";
-                    port.Add("返回字节", n.ToString(CultureInfo.InvariantCulture));
+                    port.Text = "[端口 " + idx + "] short buffer";
+                    port.Add("原因", "returned " + n.ToString(CultureInfo.InvariantCulture) + " bytes, expected >= " + CONN_INFO_SIZE);
                     continue;
                 }
 
@@ -341,7 +342,7 @@ namespace SerialAssist
                 // ---- 端口连接器属性（Win8+）：Type-C / 用户可插拔 ----
                 string connector = GetPortConnectorInfo(hHub, idx);
 
-                string statusText = ConnectionStatusName(status);
+                string statusText = ConnectionStatusName(status) + " (" + status.ToString(CultureInfo.InvariantCulture) + ")";
                 string driverKey = "";
                 DevEnum.DevProps props = null;
                 if (status != 0)
@@ -370,7 +371,7 @@ namespace SerialAssist
 
                 port.Add("速度", SpeedName(speed));
                 port.Add("设备地址", devAddress.ToString(CultureInfo.InvariantCulture));
-                port.Add("是否 hub", isHub ? "是" : "否");
+                port.Add("是否 hub", isHub ? "yes (DeviceIsHub = 1)" : "no (DeviceIsHub = 0)");
                 port.Add("打开的管道数", openPipes.ToString(CultureInfo.InvariantCulture));
                 port.Add("当前配置值", configValue.ToString(CultureInfo.InvariantCulture));
 
@@ -379,12 +380,12 @@ namespace SerialAssist
                     port.Add("支持协议", DecodeProtocols(v2Protocols));
                     // 这几个位是驱动对「这条连接」的报告，实测纯 2.0 设备也可能带上「支持超速」，
                     // 所以原样列出并附上原始值，不替驱动做判断。
-                    port.Add("V2 连接标志", string.Format("0x{0:X}（{1}）", v2Flags, DecodeV2Flags(v2Flags)));
+                    port.Add("V2 连接标志", DecodeV2Flags(v2Flags));
                 }
 
                 port.Add("VID:PID", string.Format("{0:x4}:{1:x4}", idVendor, idProduct));
                 port.Add("设备描述符", string.Format(
-                    "bcdUSB {0:x2}.{1:x2}，类别 0x{2:X2} {3}，子类 0x{4:X2}，协议 0x{5:X2}",
+                    "bcdUSB {0:x2}.{1:x2}, bDeviceClass 0x{2:X2} {3}, bDeviceSubClass 0x{4:X2}, bDeviceProtocol 0x{5:X2}",
                     bcdUSB >> 8, bcdUSB & 0xFF, devClass, UsbClassName(devClass), devSubClass, devProtocol));
                 port.Add("bMaxPacketSize0", maxPacket0.ToString(CultureInfo.InvariantCulture));
                 port.Add("设备版本", string.Format("{0:x2}.{1:x2}", bcdDevice >> 8, bcdDevice & 0xFF));
@@ -411,7 +412,7 @@ namespace SerialAssist
                 }
                 else
                 {
-                    port.Add("字符串描述符", "读不到语言 ID");
+                    port.Add("字符串描述符", "no language ID (GET_DESCRIPTOR_STRING / GET_LANGUAGE_ID failed)");
                 }
 
                 // ---- 配置描述符 ----
@@ -452,9 +453,9 @@ namespace SerialAssist
             DevNode cfgNode = new DevNode("配置 " + cfgValue);
             cfgNode.Add("总长度", total.ToString(CultureInfo.InvariantCulture));
             cfgNode.Add("接口数", numIf.ToString(CultureInfo.InvariantCulture));
-            cfgNode.Add("属性", string.Format("0x{0:X2}（{1}{2}）", attr,
-                (attr & 0x40) != 0 ? "自供电 " : "总线供电 ",
-                (attr & 0x20) != 0 ? "远程唤醒" : "无远程唤醒"));
+            cfgNode.Add("属性", string.Format("0x{0:X2}: Self-Powered {1}, Remote Wakeup {2}", attr,
+                (attr & 0x40) != 0 ? "yes" : "no",
+                (attr & 0x20) != 0 ? "yes" : "no"));
             // USB 3.0 起 MaxPower 的单位是 8 mA，之前是 2 mA
             int unit = bcdUSB >= 0x0300 ? 8 : 2;
             cfgNode.Add("最大电流", (maxPower * unit).ToString(CultureInfo.InvariantCulture) + " mA");
@@ -501,7 +502,7 @@ namespace SerialAssist
         {
             int total = bos[2] | (bos[3] << 8);
             int numCaps = bos[4];
-            port.Add("BOS", string.Format("总长度 {0}，能力数 {1}", total, numCaps));
+            port.Add("BOS", string.Format("wTotalLength {0}, bNumDeviceCaps {1}", total, numCaps));
 
             int off = 5;
             int seen = 0;
@@ -514,14 +515,14 @@ namespace SerialAssist
                 // 注意：len == 3 时载荷长度为 0，BitConverter.ToString(b, b.Length, 0) 会抛异常
                 string raw = len > 3 ? BitConverter.ToString(bos, off + 3, len - 3).Replace('-', ' ') : "-";
                 port.Add("设备能力 " + (seen + 1),
-                    string.Format("{0}（类型 0x{1:X2}，长度 {2}，数据 {3}）",
+                    string.Format("{0} (bDevCapabilityType 0x{1:X2}, bLength {2}, data {3})",
                         BosCapName(capType), capType, len, raw));
 
                 if (capType == 0x02 && len >= 4)
                 {
-                    // USB 2.0 扩展：bmAttributes 的 bit1 = LPM
+                    // USB 2.0 Extension：bmAttributes 只有 bit1 = LPMCapable（usbspec.h）
                     int attr = bos[off + 3];
-                    port.Add("  LPM 支持", (attr & 0x02) != 0 ? "是" : "否");
+                    port.Add("  LPMCapable", (attr & 0x02) != 0 ? "yes" : "no");
                 }
                 else if (capType == 0x03 && len >= 8)
                 {
@@ -530,13 +531,15 @@ namespace SerialAssist
                     int u1 = bos[off + 4];
                     int u2 = bos[off + 5] | (bos[off + 6] << 8);
                     int budget = bos[off + 7];
-                    port.Add("  bSSCapabilities", string.Format("0x{0:X2}（LTM {1}，U1 {2}，U2 {3}）",
-                        ssCap, (ssCap & 0x01) != 0 ? "支持" : "不支持",
-                        (ssCap & 0x02) != 0 ? "支持" : "不支持",
-                        (ssCap & 0x04) != 0 ? "支持" : "不支持"));
-                    port.Add("  U1 退出延迟", u1 <= 0x0A ? "小于 10 µs" : (u1 - 0x0A) + " µs");
-                    port.Add("  U2 退出延迟", u2 <= 0x07FF ? "小于 2048 µs" : (u2 - 0x0800) + " µs");
-                    port.Add("  链路功率预算", "0x" + budget.ToString("X2"));
+                    // usbspec.h：USB_DEVICE_CAPABILITY_SUPERSPEED_BMATTRIBUTES_RESERVED_MASK = 0xFD，
+                    // 只有 bit1 = LTM Capable；这里没有 U1 / U2 位，原先按三位解码是错的。
+                    port.Add("  bSSCapabilities", string.Format("0x{0:X2}: LTM Capable {1}",
+                        ssCap, (ssCap & 0x02) != 0 ? "yes" : "no"));
+                    port.Add("  bU1DevExitLat", u1 <= 0x0A ? "less than 10 us (0x" + u1.ToString("X2") + ")"
+                        : (u1 - 0x0A) + " us (0x" + u1.ToString("X2") + ")");
+                    port.Add("  wU2DevExitLat", u2 <= 0x07FF ? "less than 2048 us (0x" + u2.ToString("X3") + ")"
+                        : (u2 - 0x0800) + " us (0x" + u2.ToString("X3") + ")");
+                    port.Add("  bLinkPowerBudget", "0x" + budget.ToString("X2"));
                 }
                 else if (capType == 0x05 && len >= 20)
                 {
@@ -693,12 +696,13 @@ namespace SerialAssist
 
             uint props = ReadU32(buf, 8);
             List<string> parts = new List<string>();
-            if ((props & 0x1) != 0) parts.Add("用户可插拔");
-            if ((props & 0x2) != 0) parts.Add("可调试");
-            if ((props & 0x4) != 0) parts.Add("多个伴随端口");
-            if ((props & 0x8) != 0) parts.Add("Type-C");
+            // USB_PORT_PROPERTIES（usbioctl.h）位域名
+            if ((props & 0x1) != 0) parts.Add("PortIsUserConnectable");
+            if ((props & 0x2) != 0) parts.Add("PortIsDebugCapable");
+            if ((props & 0x4) != 0) parts.Add("PortHasMultipleCompanions");
+            if ((props & 0x8) != 0) parts.Add("PortConnectorIsTypeC");
             if (parts.Count == 0) return "";
-            return string.Join("，", parts.ToArray());
+            return string.Format("0x{0:X}: ", props) + string.Join(", ", parts.ToArray());
         }
 
         // ---------------- 小工具 ----------------
@@ -735,156 +739,184 @@ namespace SerialAssist
         {
             string dir = (addr & 0x80) != 0 ? "IN" : "OUT";
             int tt = attr & 0x03;
-            string type = tt == 0 ? "控制" : tt == 1 ? "同步" : tt == 2 ? "批量" : "中断";
-            string s = string.Format("{0} {1}，最大包 {2}，间隔 {3}", dir, type, maxPacket & 0x7FF, interval);
+            string type = tt == 0 ? "Control" : tt == 1 ? "Isochronous" : tt == 2 ? "Bulk" : "Interrupt";
+            string s = string.Format("{0} {1} (bmAttributes 0x{2:X2}), MaxPacket {3}, Interval {4}",
+                dir, type, attr, maxPacket & 0x7FF, interval);
             if (tt == 1)
-                s += string.Format("（同步类型 {0}）", (attr >> 2) & 0x03);
+            {
+                int sync = (attr >> 2) & 0x03;
+                string syncName = sync == 0 ? "No Synchronization" : sync == 1 ? "Asynchronous"
+                    : sync == 2 ? "Adaptive" : "Synchronous";
+                int usage = (attr >> 4) & 0x03;
+                string usageName = usage == 0 ? "Data" : usage == 1 ? "Feedback"
+                    : usage == 2 ? "Implicit Feedback Data" : "Reserved";
+                s += string.Format(", Synchronization {0} ({1}), Usage {2} ({3})", syncName, sync, usageName, usage);
+            }
             if ((maxPacket & 0x1800) != 0)
-                s += string.Format("（高带宽 x{0}）", ((maxPacket >> 11) & 0x03) + 1);
+                s += string.Format(", HSmux {0} (additional transactions per microframe)",
+                    (maxPacket >> 11) & 0x03);
             return s;
         }
 
+        // wHubCharacteristics：USB 2.0 规范 Table 11-13 的原始措辞 + 原始值
         private static string DecodeHubCharacteristics(int v)
         {
             List<string> parts = new List<string>();
             int lpsm = v & 0x03;
-            parts.Add(lpsm == 0 ? "整体开关电源" : lpsm == 1 ? "逐端口开关电源" : "电源开关模式 " + lpsm);
-            if ((v & 0x04) != 0) parts.Add("复合设备");
+            parts.Add(lpsm == 0 ? "Ganged power switching (0)"
+                : lpsm == 1 ? "Individual port power switching (1)" : "Reserved power switching mode (" + lpsm + ")");
+            if ((v & 0x04) != 0) parts.Add("Compound device");
             int ocp = (v >> 3) & 0x03;
-            parts.Add(ocp == 0 ? "整体过流保护" : ocp == 1 ? "逐端口过流保护" : "过流保护模式 " + ocp);
+            parts.Add(ocp == 0 ? "Global over-current protection (0)"
+                : ocp == 1 ? "Individual port over-current protection (1)" : "Reserved over-current mode (" + ocp + ")");
             int tt = (v >> 5) & 0x03;
-            parts.Add("TT 思考时间 " + (tt == 0 ? "32" : tt == 1 ? "64" : tt == 2 ? "96" : "128") + " 位");
-            if ((v & 0x80) != 0) parts.Add("端口指示灯");
-            return string.Join("，", parts.ToArray());
+            parts.Add("TT think time " + (tt == 0 ? "32" : tt == 1 ? "64" : tt == 2 ? "96" : "128") + " FS bit times (" + tt + ")");
+            if ((v & 0x80) != 0) parts.Add("Port indicators supported");
+            return string.Format("0x{0:X4}: ", v) + string.Join(", ", parts.ToArray());
         }
 
+        // USB_HUB_CAP_FLAGS（usbioctl.h）位域名
         private static string DecodeHubCapFlags(uint f)
         {
             List<string> parts = new List<string>();
-            if ((f & 0x01) != 0) parts.Add("支持高速");
-            if ((f & 0x02) != 0) parts.Add("当前高速");
-            if ((f & 0x04) != 0) parts.Add("支持多 TT");
-            if ((f & 0x08) != 0) parts.Add("当前多 TT");
-            if ((f & 0x10) != 0) parts.Add("根 hub");
-            if ((f & 0x20) != 0) parts.Add("连接时可唤醒");
-            if ((f & 0x40) != 0) parts.Add("总线供电");
-            return parts.Count == 0 ? "无" : string.Join("，", parts.ToArray());
+            if ((f & 0x01) != 0) parts.Add("HubIsHighSpeedCapable");
+            if ((f & 0x02) != 0) parts.Add("HubIsHighSpeed");
+            if ((f & 0x04) != 0) parts.Add("HubIsMultiTtCapable");
+            if ((f & 0x08) != 0) parts.Add("HubIsMultiTt");
+            if ((f & 0x10) != 0) parts.Add("HubIsRoot");
+            if ((f & 0x20) != 0) parts.Add("HubIsArmedWakeOnConnect");
+            if ((f & 0x40) != 0) parts.Add("HubIsBusPowered");
+            return string.Format("0x{0:X}: ", f) + (parts.Count == 0 ? "(none)" : string.Join(", ", parts.ToArray()));
         }
 
+        // USB_PROTOCOLS（usbioctl.h）位域名
         private static string DecodeProtocols(uint p)
         {
             List<string> parts = new List<string>();
-            if ((p & 0x1) != 0) parts.Add("USB 1.1");
-            if ((p & 0x2) != 0) parts.Add("USB 2.0");
-            if ((p & 0x4) != 0) parts.Add("USB 3.0");
-            return parts.Count == 0 ? "无" : string.Join("，", parts.ToArray());
+            if ((p & 0x1) != 0) parts.Add("Usb110");
+            if ((p & 0x2) != 0) parts.Add("Usb200");
+            if ((p & 0x4) != 0) parts.Add("Usb300");
+            return string.Format("0x{0:X}: ", p) + (parts.Count == 0 ? "(none)" : string.Join(", ", parts.ToArray()));
         }
 
+        // USB_NODE_CONNECTION_INFORMATION_EX_V2_FLAGS（usbioctl.h）位域名
         private static string DecodeV2Flags(uint f)
         {
             List<string> parts = new List<string>();
-            if ((f & 0x01) != 0) parts.Add("当前以 SuperSpeed 或更高运行");
-            if ((f & 0x02) != 0) parts.Add("支持 SuperSpeed 或更高");
-            if ((f & 0x04) != 0) parts.Add("当前以 SuperSpeedPlus 或更高运行");
-            if ((f & 0x08) != 0) parts.Add("支持 SuperSpeedPlus 或更高");
-            return parts.Count == 0 ? "无" : string.Join("，", parts.ToArray());
+            if ((f & 0x01) != 0) parts.Add("DeviceIsOperatingAtSuperSpeedOrHigher");
+            if ((f & 0x02) != 0) parts.Add("DeviceIsSuperSpeedCapableOrHigher");
+            if ((f & 0x04) != 0) parts.Add("DeviceIsOperatingAtSuperSpeedPlusOrHigher");
+            if ((f & 0x08) != 0) parts.Add("DeviceIsSuperSpeedPlusCapableOrHigher");
+            return string.Format("0x{0:X}: ", f) + (parts.Count == 0 ? "(none)" : string.Join(", ", parts.ToArray()));
         }
 
+        // USB_HUB_TYPE（usbioctl.h）
         private static string HubTypeName(uint t)
         {
             switch (t)
             {
-                case 1: return "根 hub";
-                case 2: return "USB 2.0 hub";
-                case 3: return "USB 3.0 hub";
-                default: return "0x" + t.ToString("X");
+                case 1: return "UsbRootHub (1)";
+                case 2: return "Usb20Hub (2)";
+                case 3: return "Usb30Hub (3)";
+                default: return "Unknown (" + t + ")";
             }
         }
 
+        // USB_DEVICE_SPEED（usbspec.h）：UsbLowSpeed / UsbFullSpeed / UsbHighSpeed / UsbSuperSpeed。
+        // 4 不在这个枚举里，是从 V2 标志「DeviceIsOperatingAtSuperSpeedPlusOrHigher」推出来的。
         private static string SpeedName(int s)
         {
             switch (s)
             {
-                case 0: return "低速 1.5 Mbps";
-                case 1: return "全速 12 Mbps";
-                case 2: return "高速 480 Mbps";
-                case 3: return "超速 5 Gbps";
-                case 4: return "超速+ 10 Gbps";
-                default: return "未知 (" + s + ")";
+                case 0: return "UsbLowSpeed (0) 1.5 Mbps";
+                case 1: return "UsbFullSpeed (1) 12 Mbps";
+                case 2: return "UsbHighSpeed (2) 480 Mbps";
+                case 3: return "UsbSuperSpeed (3) 5 Gbps";
+                case 4: return "SuperSpeedPlus (4) 10 Gbps [derived from V2 flag]";
+                default: return "Unknown (" + s + ")";
             }
         }
 
+        // USB_CONNECTION_STATUS（usbioctl.h）的原始枚举名，不翻译：
+        // 这是驱动报告的连接失败原因，自己翻成中文会和 USBView / 微软文档对不上。
         private static string ConnectionStatusName(uint s)
         {
             switch (s)
             {
-                case 0: return "未连接设备";
-                case 1: return "已连接设备";
-                case 2: return "枚举失败";
-                case 3: return "一般故障";
-                case 4: return "过流";
-                case 5: return "供电不足";
-                case 6: return "带宽不足";
-                case 7: return "hub 嵌套过深";
-                case 8: return "接在旧式 hub 上";
-                case 9: return "正在枚举";
-                case 10: return "正在复位";
-                default: return "状态 " + s;
+                case 0: return "NoDeviceConnected";
+                case 1: return "DeviceConnected";
+                case 2: return "DeviceFailedEnumeration";
+                case 3: return "DeviceGeneralFailure";
+                case 4: return "DeviceCausedOvercurrent";
+                case 5: return "DeviceNotEnoughPower";
+                case 6: return "DeviceNotEnoughBandwidth";
+                case 7: return "DeviceHubNestedTooDeeply";
+                case 8: return "DeviceInLegacyHub";
+                case 9: return "DeviceEnumerating";
+                case 10: return "DeviceReset";
+                default: return "Unknown";
             }
         }
 
-        // bDevCapabilityType：0x02/0x03/0x04 来自 USB 2.0/3.0 规范第 9 章；
-        // 0x05 = Platform、0x0A = SuperSpeedPlus（与 libusb / libusbK 的枚举一致）。
-        // 其余取值没有查证，一律标成未知并保留原始字节。
+        // bDevCapabilityType：取值与 usbspec.h 的 USB_DEVICE_CAPABILITY_* 一致。
+        // 没在头文件里查到的取值不猜名字，只给原始字节。
         private static string BosCapName(int t)
         {
             switch (t)
             {
                 case 0x01: return "Wireless USB";
-                case 0x02: return "USB 2.0 扩展";
+                case 0x02: return "USB 2.0 Extensions";
                 case 0x03: return "SuperSpeed USB";
                 case 0x04: return "Container ID";
                 case 0x05: return "Platform";
-                case 0x0A: return "SuperSpeedPlus";
-                default: return "未知能力";
+                case 0x06: return "Power Delivery";
+                case 0x07: return "Battery Info";
+                case 0x08: return "PD Consumer Port";
+                case 0x09: return "PD Provider Port";
+                case 0x0A: return "SuperSpeedPlus USB";
+                case 0x0B: return "Precision Time Measurement";
+                case 0x0D: return "Billboard";
+                default: return "Unknown";
             }
         }
 
-        // 常见的平台能力 UUID（只认这几个，其余原样显示）
+        // 平台能力 UUID：只认 usbspec.h 里的 GUID_USB_MSOS20_PLATFORM_CAPABILITY_ID，其余原样显示
         private static string PlatformName(byte[] uuid)
         {
             Guid g = new Guid(uuid);
-            if (g == new Guid("d8dd60df-4589-4cc7-9cd2-659d9e648a9f")) return "（Microsoft OS 2.0 描述符）";
-            if (g == new Guid("23a49675-17d3-4315-96a0-bc4af0b4c1c9")) return "（Intel 平台）";
+            if (g == new Guid("d8dd60df-4589-4cc7-9cd2-659d9e648a9f")) return " (GUID_USB_MSOS20_PLATFORM_CAPABILITY_ID)";
             return "";
         }
 
+        // bDeviceClass / bInterfaceClass：usbspec.h 的 USB_DEVICE_CLASS_*，0x12 来自 usb.org 的
+        // Defined Class Codes 表。原先这张表从 0x0C 起整体错位一格（0x0D 才是 Content Security）。
         internal static string UsbClassName(int c)
         {
             switch (c)
             {
-                case 0x00: return "（由接口决定）";
-                case 0x01: return "音频";
-                case 0x02: return "通信";
-                case 0x03: return "人机接口";
-                case 0x05: return "物理";
-                case 0x06: return "图像";
-                case 0x07: return "打印机";
-                case 0x08: return "大容量存储";
+                case 0x00: return "USB_DEVICE_CLASS_RESERVED";
+                case 0x01: return "Audio";
+                case 0x02: return "Communications and CDC Control";
+                case 0x03: return "Human Interface Device";
+                case 0x05: return "Physical Interface";
+                case 0x06: return "Image";
+                case 0x07: return "Printer";
+                case 0x08: return "Mass Storage";
                 case 0x09: return "Hub";
-                case 0x0A: return "CDC 数据";
-                case 0x0B: return "智能卡";
-                case 0x0C: return "内容安全";
-                case 0x0D: return "视频";
-                case 0x0E: return "个人保健";
-                case 0x0F: return "音视频";
-                case 0x10: return "计费";
-                case 0xDC: return "诊断";
-                case 0xE0: return "无线控制器";
-                case 0xEF: return "杂项";
-                case 0xFE: return "应用专用";
-                case 0xFF: return "厂商专用";
-                default: return "0x" + c.ToString("X2");
+                case 0x0A: return "CDC Data";
+                case 0x0B: return "Smart Card";
+                case 0x0D: return "Content Security";
+                case 0x0E: return "Video";
+                case 0x0F: return "Personal Healthcare";
+                case 0x10: return "Audio/Video";
+                case 0x11: return "Billboard";
+                case 0x12: return "USB Type-C Bridge";
+                case 0xDC: return "Diagnostic Device";
+                case 0xE0: return "Wireless Controller";
+                case 0xEF: return "Miscellaneous";
+                case 0xFE: return "Application Specific";
+                case 0xFF: return "Vendor Specific";
+                default: return "Unknown";
             }
         }
     }
