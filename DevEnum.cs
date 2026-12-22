@@ -48,6 +48,12 @@ namespace SerialAssist
         private const uint PID_PciDevice_MaxLinkSpeed = 11;
         private const uint PID_PciDevice_MaxLinkWidth = 12;
 
+        // DEVPKEY_PciDevice_* 的其余键（pciprop.h）免管理员都能读；值一律给头文件里的
+        // 原始宏名 + 原始数值，不翻译。
+        private const uint DEVPROP_TYPE_UINT16 = 0x00000005;
+        private const uint DEVPROP_TYPE_BOOLEAN = 0x00000011;
+        private const int ERROR_INSUFFICIENT_BUFFER = 122;
+
         // DEVPKEY_Device_*：设备自己报的名字（pid 4）、问题代码（pid 3）、父设备（pid 8）
         private static readonly Guid GUID_BusReportedDeviceDesc = new Guid("540b947e-8b40-45bc-a8a2-6a0b894cbda2");
         private static readonly Guid GUID_Problem = new Guid("4340a6c5-93fa-4706-972c-7b648008a5a7");
@@ -147,6 +153,8 @@ namespace SerialAssist
             public uint CurSpeed, CurWidth, MaxSpeed, MaxWidth;
             public uint ProblemCode;
             public bool HasProblem;
+            // DEVPKEY_PciDevice_* 里除链路速度/宽度以外的属性行（[键, 值]）
+            public List<string[]> PciProps = new List<string[]>();
 
             public string Name
             {
@@ -224,6 +232,10 @@ namespace SerialAssist
                         GetPropUInt32(set, ref data, GUID_PciDevice, PID_PciDevice_MaxLinkSpeed, out r.MaxSpeed);
                         GetPropUInt32(set, ref data, GUID_PciDevice, PID_PciDevice_MaxLinkWidth, out r.MaxWidth);
                     }
+
+                    // pciprop.h 里剩下的 DEVPKEY_PciDevice_*（设备类型、payload、BAR 计数、AER/ACS/ARI…）
+                    if (string.Equals(enumerator, "PCI", StringComparison.OrdinalIgnoreCase))
+                        ReadPciProps(set, ref data, r.PciProps);
 
                     if (!string.IsNullOrEmpty(r.InstanceId)) list.Add(r);
                 }
@@ -335,6 +347,7 @@ namespace SerialAssist
                     n.Add("问题代码", string.Format("0x{0:X8}", r.ProblemCode));
                 if (!string.IsNullOrEmpty(r.ParentId))
                     n.Add("父设备", r.ParentId);
+                foreach (string[] kv in r.PciProps) n.Add(kv[0], kv[1]);
                 nodes.Add(n);
                 if (!byId.ContainsKey(r.InstanceId)) byId.Add(r.InstanceId, n);
             }
@@ -420,6 +433,264 @@ namespace SerialAssist
                 case 5: return "Gen5 32.0GT/s (5)";
                 case 6: return "Gen6 64.0GT/s (6)";
                 default: return v == 0 ? "-" : ("0x" + v.ToString("X"));
+            }
+        }
+
+        // ---------------- pciprop.h 的其余 DEVPKEY_PciDevice_* ----------------
+        // 全部免管理员可读。值一律给头文件里的原始宏名 + 原始数值，不翻译；类型认不出来
+        // 就原样给原始字节，不猜语义。
+        private static bool ReadPciProp(IntPtr set, ref SP_DEVINFO_DATA data, uint pid,
+            out uint type, out uint num, out string text)
+        {
+            type = 0; num = 0; text = null;
+            DEVPROPKEY key = new DEVPROPKEY();
+            key.fmtid = GUID_PciDevice;
+            key.pid = pid;
+            uint t;
+            int req;
+            // 第一次只是问大小，必然返回 FALSE + ERROR_INSUFFICIENT_BUFFER，不能当失败
+            bool ok = SetupDiGetDevicePropertyW(set, ref data, ref key, out t, null, 0, out req, 0);
+            if (!ok && (Marshal.GetLastWin32Error() != ERROR_INSUFFICIENT_BUFFER || req <= 0)) return false;
+            if (req <= 0 || req > 4096) return false;
+            byte[] buf = new byte[req];
+            if (!SetupDiGetDevicePropertyW(set, ref data, ref key, out t, buf, buf.Length, out req, 0)) return false;
+            type = t;
+            int n = Math.Min(req, buf.Length);
+            if (type == DEVPROP_TYPE_UINT32 && n >= 4) { num = BitConverter.ToUInt32(buf, 0); return true; }
+            if (type == DEVPROP_TYPE_UINT16 && n >= 2) { num = BitConverter.ToUInt16(buf, 0); return true; }
+            if (type == DEVPROP_TYPE_BOOLEAN && n >= 1) { num = buf[0] != 0 ? 1u : 0u; return true; }
+            if (type == DEVPROP_TYPE_STRING)
+            {
+                text = TrimNul(Encoding.Unicode.GetString(buf, 0, n));
+                return true;
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.Append("type 0x").Append(type.ToString("X2")).Append(": ");
+            for (int i = 0; i < n && i < 64; i++) sb.Append(buf[i].ToString("X2")).Append(' ');
+            text = sb.ToString().TrimEnd();
+            return true;
+        }
+
+        private static void AddPciU32(IntPtr set, ref SP_DEVINFO_DATA data, List<string[]> rows,
+            uint pid, string key, Func<uint, string> fmt)
+        {
+            uint type, v; string s;
+            if (!ReadPciProp(set, ref data, pid, out type, out v, out s)) return;
+            if (type == DEVPROP_TYPE_UINT32 || type == DEVPROP_TYPE_UINT16)
+                rows.Add(new string[] { key, fmt(v) });
+            else if (s != null)
+                rows.Add(new string[] { key, s });
+        }
+
+        private static void AddPciBool(IntPtr set, ref SP_DEVINFO_DATA data, List<string[]> rows,
+            uint pid, string key)
+        {
+            uint type, v; string s;
+            if (!ReadPciProp(set, ref data, pid, out type, out v, out s)) return;
+            if (type == DEVPROP_TYPE_BOOLEAN)
+                rows.Add(new string[] { key, v != 0 ? "true (1)" : "false (0)" });
+            else if (type == DEVPROP_TYPE_UINT32 || type == DEVPROP_TYPE_UINT16)
+                rows.Add(new string[] { key, string.Format("0x{0:X8}", v) });   // 类型不是 BOOLEAN，不猜
+            else if (s != null)
+                rows.Add(new string[] { key, s });
+        }
+
+        private static void AddPciStr(IntPtr set, ref SP_DEVINFO_DATA data, List<string[]> rows,
+            uint pid, string key)
+        {
+            uint type, v; string s;
+            if (!ReadPciProp(set, ref data, pid, out type, out v, out s)) return;
+            if (s != null && s.Length > 0) rows.Add(new string[] { key, s });
+            else if (type == DEVPROP_TYPE_UINT32 || type == DEVPROP_TYPE_UINT16)
+                rows.Add(new string[] { key, string.Format("0x{0:X8}", v) });
+        }
+
+        private static void ReadPciProps(IntPtr set, ref SP_DEVINFO_DATA data, List<string[]> rows)
+        {
+            uint t1, devType = 0xFFFFFFFF;
+            string s1;
+            bool hasType = ReadPciProp(set, ref data, 1, out t1, out devType, out s1) && t1 == DEVPROP_TYPE_UINT32;
+            if (hasType) rows.Add(new string[] { "设备类型", PciDeviceTypeName(devType) });
+
+            // pid 2 按 pciprop.h 只对传统 PCI / PCI-X 有效；PCIe 设备上它恒为 0，
+            // 标成 Pci_Conventional_33MHz 会误导，所以只在设备类型是传统 PCI / PCI-X 时才给名字。
+            bool legacy = !hasType || devType == 0 || devType == 1 || devType == 6 || devType == 7;
+            if (legacy) AddPciU32(set, ref data, rows, 2, "当前速度/模式", PciSpeedAndModeName);
+
+            // pid 3/4/5 就是配置空间 0x08..0x0B 的 class code
+            uint t3, baseCls, t4, subCls, t5, progIf;
+            string s3, s4, s5;
+            bool hasBase = ReadPciProp(set, ref data, 3, out t3, out baseCls, out s3) && t3 == DEVPROP_TYPE_UINT32;
+            bool hasSub = ReadPciProp(set, ref data, 4, out t4, out subCls, out s4) && t4 == DEVPROP_TYPE_UINT32;
+            bool hasProg = ReadPciProp(set, ref data, 5, out t5, out progIf, out s5) && t5 == DEVPROP_TYPE_UINT32;
+            if (hasBase || hasSub || hasProg)
+                rows.Add(new string[] { "类别代码", string.Format("BaseClass {0}, SubClass {1}, ProgIf {2}",
+                    hasBase ? "0x" + baseCls.ToString("X2") : "-",
+                    hasSub ? "0x" + subCls.ToString("X2") : "-",
+                    hasProg ? "0x" + progIf.ToString("X2") : "-") });
+
+            AddPciU32(set, ref data, rows, 6, "当前 TLP 负载", PciPayloadSizeName);
+            AddPciU32(set, ref data, rows, 7, "最大 TLP 负载", PciPayloadSizeName);
+            AddPciU32(set, ref data, rows, 8, "最大读请求大小", PciPayloadSizeName);
+            AddPciU32(set, ref data, rows, 13, "Express 规范版本", PciSpecVersionName);
+            AddPciU32(set, ref data, rows, 14, "中断支持", PciInterruptSupportName);
+            AddPciU32(set, ref data, rows, 15, "MSI 消息数上限", PciCountName);
+            AddPciU32(set, ref data, rows, 16, "BAR 类型计数", PciBarTypesName);
+            AddPciBool(set, ref data, rows, 17, "AER 能力");
+            AddPciBool(set, ref data, rows, 18, "固件优先错误处理");
+            AddPciU32(set, ref data, rows, 19, "不可纠正错误掩码", PciHex32);
+            AddPciU32(set, ref data, rows, 20, "不可纠正错误严重性", PciHex32);
+            AddPciU32(set, ref data, rows, 21, "可纠正错误掩码", PciHex32);
+            AddPciU32(set, ref data, rows, 22, "ECRC 错误", PciHex32);
+            AddPciU32(set, ref data, rows, 23, "错误上报", PciHex32);
+            AddPciU32(set, ref data, rows, 24, "根端口错误上报", PciHex32);
+            AddPciBool(set, ref data, rows, 25, "S0 唤醒支持");
+            AddPciU32(set, ref data, rows, 26, "SR-IOV 支持", PciSriovSupportName);
+            AddPciU32(set, ref data, rows, 27, "标签 ID", PciHex32);
+            AddPciStr(set, ref data, rows, 28, "标签字符串");
+            AddPciU32(set, ref data, rows, 29, "ACS 支持", PciAcsSupportName);
+            AddPciBool(set, ref data, rows, 30, "ARI 支持");
+            AddPciU32(set, ref data, rows, 31, "ACS 上游兼容性", PciAcsHierarchyName);
+            AddPciU32(set, ref data, rows, 32, "ACS 能力寄存器", PciHex32);
+            AddPciBool(set, ref data, rows, 33, "ATS 支持");
+            AddPciBool(set, ref data, rows, 34, "需要保留内存区");
+            AddPciBool(set, ref data, rows, 35, "原子操作支持");
+        }
+
+        private static string PciHex32(uint v) { return string.Format("0x{0:X8}", v); }
+
+        private static string PciCountName(uint v)
+        {
+            return v.ToString(CultureInfo.InvariantCulture) + " (0x" + v.ToString("X") + ")";
+        }
+
+        // DevProp_PciDevice_DeviceType_* / BridgeType_*（pciprop.h）
+        private static string PciDeviceTypeName(uint v)
+        {
+            switch (v)
+            {
+                case 0: return "PciConventional (0)";
+                case 1: return "PciX (1)";
+                case 2: return "PciExpressEndpoint (2)";
+                case 3: return "PciExpressLegacyEndpoint (3)";
+                case 4: return "PciExpressRootComplexIntegratedEndpoint (4)";
+                case 5: return "PciExpressTreatedAsPci (5)";
+                case 6: return "BridgeType_PciConventional (6)";
+                case 7: return "BridgeType_PciX (7)";
+                case 8: return "BridgeType_PciExpressRootPort (8)";
+                case 9: return "BridgeType_PciExpressUpstreamSwitchPort (9)";
+                case 10: return "BridgeType_PciExpressDownstreamSwitchPort (10)";
+                case 11: return "BridgeType_PciExpressToPciXBridge (11)";
+                case 12: return "BridgeType_PciXToExpressBridge (12)";
+                case 13: return "BridgeType_PciExpressTreatedAsPci (13)";
+                case 14: return "BridgeType_PciExpressEventCollector (14)";
+                default: return "Unknown (" + v + ")";
+            }
+        }
+
+        // DevProp_PciDevice_CurrentSpeedAndMode_*：0/1 在传统 PCI 和 PCI-X 两套编码里含义不同，都列出
+        private static string PciSpeedAndModeName(uint v)
+        {
+            switch (v)
+            {
+                case 0x0: return "Pci_Conventional_33MHz / PciX_Mode_Conventional_Pci (0x0)";
+                case 0x1: return "Pci_Conventional_66MHz / PciX_Mode1_66Mhz (0x1)";
+                case 0x2: return "PciX_Mode1_100Mhz (0x2)";
+                case 0x3: return "PciX_Mode1_133MHZ (0x3)";
+                case 0x5: return "PciX_Mode1_ECC_66Mhz (0x5)";
+                case 0x6: return "PciX_Mode1_ECC_100Mhz (0x6)";
+                case 0x7: return "PciX_Mode1_ECC_133Mhz (0x7)";
+                case 0x9: return "PciX_Mode2_266_66MHz (0x9)";
+                case 0xA: return "PciX_Mode2_266_100MHz (0xA)";
+                case 0xB: return "PciX_Mode2_266_133MHz (0xB)";
+                case 0xD: return "PciX_Mode2_533_66MHz (0xD)";
+                case 0xE: return "PciX_Mode2_533_100MHz (0xE)";
+                case 0xF: return "PciX_Mode2_533_133MHz (0xF)";
+                default: return "0x" + v.ToString("X");
+            }
+        }
+
+        // DevProp_PciExpressDevice_PayloadOrRequestSize_*
+        private static string PciPayloadSizeName(uint v)
+        {
+            switch (v)
+            {
+                case 0: return "PayloadOrRequestSize_128Bytes (0)";
+                case 1: return "PayloadOrRequestSize_256Bytes (1)";
+                case 2: return "PayloadOrRequestSize_512Bytes (2)";
+                case 3: return "PayloadOrRequestSize_1024Bytes (3)";
+                case 4: return "PayloadOrRequestSize_2048Bytes (4)";
+                case 5: return "PayloadOrRequestSize_4096Bytes (5)";
+                default: return "Unknown (" + v + ")";
+            }
+        }
+
+        // DevProp_PciExpressDevice_Spec_Version_*
+        private static string PciSpecVersionName(uint v)
+        {
+            switch (v)
+            {
+                case 1: return "Spec_Version_10 (1)";
+                case 2: return "Spec_Version_11 (2)";
+                default: return "Unknown (" + v + ")";
+            }
+        }
+
+        // DevProp_PciDevice_InterruptType_* 位掩码
+        private static string PciInterruptSupportName(uint v)
+        {
+            List<string> parts = new List<string>();
+            if ((v & 0x1) != 0) parts.Add("LineBased");
+            if ((v & 0x2) != 0) parts.Add("Msi");
+            if ((v & 0x4) != 0) parts.Add("MsiX");
+            return string.Format("0x{0:X}: ", v) + (parts.Count == 0 ? "(none)" : string.Join(", ", parts.ToArray()));
+        }
+
+        // DevProp_PciDevice_IoBarCount / NonPrefetchable_MemoryBarCount /
+        // 32BitPrefetchable_MemoryBarCount / 64BitPrefetchable_MemoryBarCount 四个宏
+        private static string PciBarTypesName(uint v)
+        {
+            return string.Format(
+                "0x{0:X8}: IoBarCount {1}, NonPrefetchable_MemoryBarCount {2}, 32BitPrefetchable_MemoryBarCount {3}, 64BitPrefetchable_MemoryBarCount {4}",
+                v, v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF);
+        }
+
+        // DevProp_PciDevice_SriovSupport_*
+        private static string PciSriovSupportName(uint v)
+        {
+            switch (v)
+            {
+                case 0: return "SriovSupport_Ok (0)";
+                case 1: return "SriovSupport_MissingAcs (1)";
+                case 2: return "SriovSupport_MissingPfDriver (2)";
+                case 3: return "SriovSupport_NoBusResource (3)";
+                case 4: return "SriovSupport_DidntGetVfBarSpace (4)";
+                default: return "0x" + v.ToString("X");
+            }
+        }
+
+        // DevProp_PciDevice_AcsSupport_*
+        private static string PciAcsSupportName(uint v)
+        {
+            switch (v)
+            {
+                case 0: return "AcsSupport_Present (0)";
+                case 1: return "AcsSupport_NotNeeded (1)";
+                case 2: return "AcsSupport_Missing (2)";
+                default: return "0x" + v.ToString("X");
+            }
+        }
+
+        // DevProp_PciDevice_AcsCompatibleUpHierarchy_*
+        private static string PciAcsHierarchyName(uint v)
+        {
+            switch (v)
+            {
+                case 0: return "AcsCompatibleUpHierarchy_NotSupported (0)";
+                case 1: return "AcsCompatibleUpHierarchy_SingleFunctionSupported (1)";
+                case 2: return "AcsCompatibleUpHierarchy_NoP2PSupported (2)";
+                case 3: return "AcsCompatibleUpHierarchy_Supported (3)";
+                default: return "0x" + v.ToString("X");
             }
         }
 

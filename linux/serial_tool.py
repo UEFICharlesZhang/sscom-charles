@@ -1722,6 +1722,41 @@ class DevFrame(tk.Frame):
         sdev = _sysfs_read(d + "/subsystem_device")
         sv, sd = _hex_or_none(sven), _hex_or_none(sdev)
 
+        # ---- sysfs 里其余的属性：值一律原样给，不翻译 ----
+        msi_irqs = []
+        try:
+            msi_irqs = sorted(os.listdir(d + "/msi_irqs"))
+        except OSError:
+            pass
+        msi_text = _sysfs_read(d + "/msi_bus")
+        if msi_irqs:
+            msi_text = ("%s  msi_irqs %d: %s" %
+                        (msi_text, len(msi_irqs), " ".join(msi_irqs))).strip()
+
+        aer_parts = []
+        try:
+            for fn in sorted(os.listdir(d + "/aer")):
+                v = _sysfs_read(d + "/aer/" + fn)
+                if v:
+                    aer_parts.append("%s %s" % (fn, v))
+        except OSError:
+            pass
+        for fn in ("aer_dev_correctable", "aer_dev_fatal",
+                   "aer_dev_nonfatal", "aer_dev_unsupported"):
+            v = _sysfs_read(d + "/" + fn)
+            if v:
+                aer_parts.append("%s %s" % (fn, v))
+
+        sriov = ""
+        tv = _sysfs_read(d + "/sriov_totalvfs")
+        nv = _sysfs_read(d + "/sriov_numvfs")
+        if tv or nv:
+            sriov = "totalvfs %s, numvfs %s" % (tv or "-", nv or "-")
+
+        dma = _sysfs_read(d + "/dma_mask_bits")
+        cdma = _sysfs_read(d + "/consistent_dma_mask_bits")
+        dma_text = ("dma_mask_bits %s / consistent_dma_mask_bits %s" % (dma, cdma)) if (dma or cdma) else ""
+
         info = [
             ("设备", name),
             ("厂商", vendors.get(v, "") if v is not None else ""),
@@ -1734,8 +1769,21 @@ class DevFrame(tk.Frame):
             ("驱动", _sysfs_link(d + "/driver")),
             ("PCIe 链路", link),
             ("中断", _sysfs_read(d + "/irq")),
+            ("MSI/MSI-X", msi_text),
+            ("电源状态", _sysfs_read(d + "/power_state")),
+            ("启用", _sysfs_read(d + "/enable")),
+            ("ARI", _sysfs_read(d + "/ari_enabled")),
+            ("奇偶校验", _sysfs_read(d + "/broken_parity_status")),
+            ("D3Cold", _sysfs_read(d + "/d3cold_allowed")),
+            ("DMA 掩码", dma_text),
+            ("本地 CPU", _sysfs_read(d + "/local_cpulist")),
             ("NUMA", _sysfs_read(d + "/numa_node")),
+            ("AER", ", ".join(aer_parts)),
+            ("SR-IOV", sriov),
+            ("IOMMU 组", _sysfs_link(d + "/iommu_group")),
+            ("重置方法", _sysfs_read(d + "/reset_method")),
             ("物理插槽", _sysfs_read(d + "/label")),
+            ("modalias", _sysfs_read(d + "/modalias")),
             ("sysfs", os.path.realpath(d)),
         ]
         for i, text in enumerate(bars):
