@@ -31,14 +31,14 @@ jobs:
       - name: Verify output
         shell: pwsh
         run: |
-          if (-not (Test-Path 'CharlesTool.exe')) { throw 'CharlesTool.exe not produced' }
-          Get-Item 'CharlesTool.exe' | Select-Object Name, Length, LastWriteTime
+          if (-not (Test-Path 'CharlesToolBox.exe')) { throw 'CharlesToolBox.exe not produced' }
+          Get-Item 'CharlesToolBox.exe' | Select-Object Name, Length, LastWriteTime
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: CharlesTool.exe
+          path: CharlesToolBox.exe
           if-no-files-found: error
 
   build-linux:
@@ -65,17 +65,17 @@ jobs:
       - name: Verify output
         run: |
           set -e
-          test -x linux/dist/CharlesTool
-          file linux/dist/CharlesTool
-          ls -lh linux/dist/CharlesTool
+          test -x linux/dist/CharlesToolBox
+          file linux/dist/CharlesToolBox
+          ls -lh linux/dist/CharlesToolBox
           echo "--- glibc 需求 ---"
-          objdump -T linux/dist/CharlesTool | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
+          objdump -T linux/dist/CharlesToolBox | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
           echo "--- 依赖的系统库 ---"
-          ldd linux/dist/CharlesTool | awk '{print $1}' | sort -u
+          ldd linux/dist/CharlesToolBox | awk '{print $1}' | sort -u
 
       - name: Smoke test (无显示器应给出中文提示并退出)
         run: |
-          out=$(env -u DISPLAY -u WAYLAND_DISPLAY ./linux/dist/CharlesTool 2>&1 || true)
+          out=$(env -u DISPLAY -u WAYLAND_DISPLAY ./linux/dist/CharlesToolBox 2>&1 || true)
           echo "$out"
           echo "$out" | grep -q "图形显示环境" || { echo "smoke test failed"; exit 1; }
           echo "smoke test OK"
@@ -84,7 +84,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-bin
-          path: linux/dist/CharlesTool
+          path: linux/dist/CharlesToolBox
           if-no-files-found: error
 
   release:
@@ -115,11 +115,11 @@ jobs:
         run: |
           set -e
           tag="${GITHUB_REF#refs/tags/}"
-          win="CharlesTool-${tag}.exe"
-          lin="CharlesTool-${tag}-linux-x86_64"
+          win="CharlesToolBox-${tag}.exe"
+          lin="CharlesToolBox-${tag}-linux-x86_64"
 
-          cp dist-windows/CharlesTool.exe "$win"
-          cp dist-linux/CharlesTool "$lin"
+          cp dist-windows/CharlesToolBox.exe "$win"
+          cp dist-linux/CharlesToolBox "$lin"
           chmod +x "$lin"
           ls -lh "$win" "$lin"
 

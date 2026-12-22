@@ -17,7 +17,7 @@ for /r "%~dp0nescore" %%f in (*.cs) do echo "%%f">>"%RSP%"
 
 "%CSC%" /nologo /target:winexe /optimize+ ^
     /win32icon:app.ico ^
-    /out:CharlesTool.exe ^
+    /out:CharlesToolBox.exe ^
     /r:System.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll ^
     /r:Renci.SshNet.dll ^
     /resource:Renci.SshNet.dll,SerialAssist.Renci.SshNet.dll ^
@@ -25,7 +25,7 @@ for /r "%~dp0nescore" %%f in (*.cs) do echo "%%f">>"%RSP%"
     @"%RSP%" MainForm.cs ProgCalc.cs NesPanel.cs
 
 if %errorlevel%==0 (
-    echo BUILD OK: CharlesTool.exe
+    echo BUILD OK: CharlesToolBox.exe
 ) else (
     echo BUILD FAILED
     exit /b 1

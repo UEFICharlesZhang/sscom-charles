@@ -26,10 +26,10 @@ Windows 串口 + SSH 二合一终端工具。
 build.bat
 ```
 
-产物：`CharlesTool.exe`（约 1 MB，无外部依赖，可任意改名）
+产物：`CharlesToolBox.exe`（约 1 MB，无外部依赖，可任意改名）
 
-两个平台的二进制名统一为 `CharlesTool`：Windows 是 `CharlesTool.exe`，
-Linux 是 `CharlesTool`（Release 资产 `CharlesTool-<版本号>-linux-x86_64`）。
+两个平台的二进制名统一为 `CharlesToolBox`：Windows 是 `CharlesToolBox.exe`，
+Linux 是 `CharlesToolBox`（Release 资产 `CharlesToolBox-<版本号>-linux-x86_64`）。
 
 ## 文件说明
 
@@ -71,11 +71,11 @@ gen_icon3.exe    rem 输出 app.ico
 
 ### 免安装单文件版（推荐）
 
-`linux/dist/CharlesTool` —— 单个 ELF 可执行文件，**目标机器不需要装 Python**（二进制名和 Windows 版 `CharlesTool.exe` 一致）：
+`linux/dist/CharlesToolBox` —— 单个 ELF 可执行文件，**目标机器不需要装 Python**（二进制名和 Windows 版 `CharlesToolBox.exe` 一致）：
 
 ```bash
-chmod +x CharlesTool
-./CharlesTool
+chmod +x CharlesToolBox
+./CharlesToolBox
 ```
 
 - 约 44 MB（含 Python 解释器 + tkinter + **内置中文字体**），仅依赖系统 `libc/libdl/libpthread/libz`

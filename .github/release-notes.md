@@ -93,14 +93,14 @@
 
 | 平台 | 文件 | 说明 |
 |------|------|------|
-| Windows | `CharlesTool-<版本号>.exe` | 单文件，约 1 MB，无需安装 .NET SDK（Windows 10/11 自带 .NET Framework 4.x），可任意改名 |
-| Linux | `CharlesTool-<版本号>-linux-x86_64` | 单文件，约 45 MB，**不需要装 Python**，glibc >= 2.14（CentOS 7 / Ubuntu 16.04 及以上） |
+| Windows | `CharlesToolBox-<版本号>.exe` | 单文件，约 1 MB，无需安装 .NET SDK（Windows 10/11 自带 .NET Framework 4.x），可任意改名 |
+| Linux | `CharlesToolBox-<版本号>-linux-x86_64` | 单文件，约 45 MB，**不需要装 Python**，glibc >= 2.14（CentOS 7 / Ubuntu 16.04 及以上） |
 
 ### Linux 用法
 
 ```bash
-chmod +x CharlesTool-*-linux-x86_64
-./CharlesTool-*-linux-x86_64
+chmod +x CharlesToolBox-*-linux-x86_64
+./CharlesToolBox-*-linux-x86_64
 ```
 
 - 需要图形环境（`$DISPLAY` 或 `$WAYLAND_DISPLAY`）
