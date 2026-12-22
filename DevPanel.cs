@@ -101,6 +101,11 @@ namespace SerialAssist
         private Button _btnDeep;
         private Button _btnCopy;
         private Label _lblStatus;
+        private int _detailLineH = 16;
+
+        // 详情固定 10 行：实测详情内容一般就 10 行上下，按比例分（2/5）会多出六七行空白，
+        // 剩下的高度全部给树。
+        private const int DetailLines = 10;
 
         public DevPanel()
         {
@@ -161,7 +166,21 @@ namespace SerialAssist
             int pad = 4;
             int top = 32;
             int avail = Math.Max(120, ClientSize.Height - top - pad * 3);
-            int detailH = Math.Max(60, avail * 2 / 5);
+
+            // 行高要在挂到窗体之后量：构造时面板还没有父容器，_detail.Font 还是默认字体，
+            // 量出来的行高会偏小（14px 而不是实际的 16px）。
+            try
+            {
+                using (Graphics g = _detail.CreateGraphics())
+                    _detailLineH = (int)Math.Ceiling(_detail.Font.GetHeight(g));
+            }
+            catch { }
+            if (_detailLineH < 8) _detailLineH = 16;
+
+            // 详情按固定行数算高度（外加边框余量），不够分时才退化成按比例
+            int detailH = Math.Max(60, _detailLineH * DetailLines + 8);
+            if (detailH > avail - 60) detailH = Math.Max(60, avail / 2);
+
             int treeH = Math.Max(60, avail - detailH);
             int w = Math.Max(60, ClientSize.Width - pad * 2);
             _tree.SetBounds(pad, top, w, treeH);

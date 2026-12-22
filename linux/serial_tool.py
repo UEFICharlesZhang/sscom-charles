@@ -1409,8 +1409,10 @@ class DevFrame(tk.Frame):
 
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True)
+        # 详情固定 10 行（height=10 就是它的高度），其余高度全部给树；
+        # 两行都 weight=1 的话详情会被拉成 20 多行，底部留一大片空白。
         body.rowconfigure(0, weight=1)
-        body.rowconfigure(1, weight=1)
+        body.rowconfigure(1, weight=0)
         body.columnconfigure(0, weight=1)
 
         self.tree = ttk.Treeview(body, show="tree", height=12)
