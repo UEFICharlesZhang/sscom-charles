@@ -297,7 +297,9 @@ namespace SerialAssist
             return "[" + vp + "] " + name;
         }
 
-        // ---------------- PCIe 列表 ----------------
+        // ---------------- PCIe 树 ----------------
+        // 用父设备实例 ID 串成树：桥（PCI-to-PCI bridge）下面的设备挂在桥节点下面；
+        // 父设备不在 PCI 枚举器里的（根端口的父是 ACPI 主机桥）当根。
         private static DevNode BuildPciList(List<Rec> recs)
         {
             DevNode root = new DevNode("PCI / PCIe");
@@ -316,6 +318,8 @@ namespace SerialAssist
                 return string.Compare(a.InstanceId, b.InstanceId, StringComparison.OrdinalIgnoreCase);
             });
 
+            Dictionary<string, DevNode> byId = new Dictionary<string, DevNode>(StringComparer.OrdinalIgnoreCase);
+            List<DevNode> nodes = new List<DevNode>();
             foreach (Rec r in recs)
             {
                 DevNode n = new DevNode(PciLabel(r));
@@ -329,8 +333,52 @@ namespace SerialAssist
                         LinkSpeed(r.CurSpeed), r.CurWidth, LinkSpeed(r.MaxSpeed), r.MaxWidth));
                 if (r.HasProblem)
                     n.Add("问题代码", string.Format("0x{0:X8}", r.ProblemCode));
-                root.Children.Add(n);
+                if (!string.IsNullOrEmpty(r.ParentId))
+                    n.Add("父设备", r.ParentId);
+                nodes.Add(n);
+                if (!byId.ContainsKey(r.InstanceId)) byId.Add(r.InstanceId, n);
             }
+
+            // 只认「父设备也在 PCI 枚举器里」的情况
+            Dictionary<string, string> parentOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Rec r in recs)
+            {
+                if (string.IsNullOrEmpty(r.ParentId)) continue;
+                if (string.Equals(r.ParentId, r.InstanceId, StringComparison.OrdinalIgnoreCase)) continue;
+                if (byId.ContainsKey(r.ParentId)) parentOf[r.InstanceId] = r.ParentId;
+            }
+
+            // 保险：父链绕回自己就断开（PnP 父子关系本来无环，纯防御）
+            foreach (Rec r in recs)
+            {
+                string id = r.InstanceId;
+                if (!parentOf.ContainsKey(id)) continue;
+                string cur = parentOf[id];
+                for (int guard = 0; guard < 64; guard++)
+                {
+                    if (string.Equals(cur, id, StringComparison.OrdinalIgnoreCase)) { parentOf.Remove(id); break; }
+                    string next;
+                    if (!parentOf.TryGetValue(cur, out next)) break;
+                    cur = next;
+                }
+            }
+
+            // 先全部挂到根上（保持 bus/address 排序），再把有父的挪到父节点下面
+            for (int i = 0; i < nodes.Count; i++) root.Children.Add(nodes[i]);
+            for (int i = 0; i < recs.Count; i++)
+            {
+                string pid;
+                if (!parentOf.TryGetValue(recs[i].InstanceId, out pid)) continue;
+                DevNode p;
+                if (!byId.TryGetValue(pid, out p)) continue;
+                root.Children.Remove(nodes[i]);
+                p.Children.Add(nodes[i]);
+            }
+
+            // 有下级的节点标出下级数量，一眼能看出哪些是桥
+            foreach (DevNode n in nodes)
+                if (n.Children.Count > 0)
+                    n.Text += string.Format("  [+{0}]", n.Children.Count);
             return root;
         }
 
@@ -346,12 +394,18 @@ namespace SerialAssist
             return "";
         }
 
+        // 节点文字前面带 [bus:device.function]，树状显示时一眼能看出层次
         private static string PciLabel(Rec r)
         {
+            string prefix = "";
+            if (r.BusNumber != 0 || r.Address != 0)
+                prefix = string.Format("[{0}:{1}.{2}] ",
+                    r.BusNumber.ToString("X2"), ((r.Address >> 16) & 0xFF).ToString("X2"),
+                    (r.Address & 0xFF).ToString("X"));
             string loc = r.Location;
             if (loc.StartsWith("PCI bus", StringComparison.OrdinalIgnoreCase))
-                return r.Name + "  (" + loc + ")";
-            return r.Name;
+                return prefix + r.Name + "  (" + loc + ")";
+            return prefix + r.Name;
         }
 
         // DEVPKEY_PciDevice_*LinkSpeed 的取值（1..6 = Gen1..Gen6），附原始数值

@@ -1314,6 +1314,9 @@ _IDS_CACHE = {}
 USB_SYSFS = "/sys/bus/usb/devices"
 PCI_SYSFS = "/sys/bus/pci/devices"
 
+# PCI 地址形如 0000:00:1c.0
+_PCI_ADDR_RE = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$")
+
 # 可选的 usb.ids / pci.ids（hwdata）：有就显示厂商和设备名字，没有就只显示十六进制 ID
 USB_IDS_PATHS = ("/usr/share/hwdata/usb.ids", "/usr/share/misc/usb.ids",
                  "/var/lib/usbutils/usb.ids", "/usr/share/usb.ids")
@@ -1637,16 +1640,44 @@ class DevFrame(tk.Frame):
             except ValueError:
                 return (0, 0, 0, 0)
 
+        ordered = sorted(names, key=sort_key)
+
+        # 先全部挂在根下面（保持 bus/device/function 排序），再按 sysfs 的父目录挪到桥下面：
+        # /sys/devices/pci0000:00/0000:00:1c.0/0000:01:00.0 —— 父目录名是 PCI 地址就是桥
+        items = {}
         count = 0
-        for name in sorted(names, key=sort_key):
+        for name in ordered:
             d = os.path.join(base, name)
             info = self._pci_info(name, d)
             item = self.tree.insert(root, "end", text=self._pci_label(name, info))
             self._info[item] = info
+            items[name] = item
             count += 1
+
+        for name in ordered:
+            parent = self._pci_parent(name, os.path.join(base, name))
+            if parent and parent != name and parent in items:
+                self.tree.move(items[name], items[parent], "end")
+
+        # 有下级的节点标出下级数量，一眼能看出哪些是桥
+        for name in ordered:
+            item = items[name]
+            kids = self.tree.get_children(item)
+            if kids:
+                self.tree.item(item, text="%s  [+%d]" % (self.tree.item(item, "text"), len(kids)))
+
         if not count:
             self.tree.insert(root, "end", text="（没有 PCI 设备）")
         return count
+
+    # 上级 PCI 设备的名字（父目录名是 PCI 地址就是桥；根设备的父目录是 pci0000:00）
+    def _pci_parent(self, name, d):
+        try:
+            real = os.path.realpath(d)
+        except OSError:
+            return ""
+        parent = os.path.basename(os.path.dirname(real))
+        return parent if _PCI_ADDR_RE.match(parent) else ""
 
     def _pci_label(self, name, info):
         d = dict(info)
@@ -5084,11 +5115,12 @@ class SerialTool(tk.Tk):
         if show:
             self.dev_mode = mode
             self.dev_box.configure(text="PCIe 设备信息" if mode == "pci" else "USB 设备信息")
+            # 先把模式定下来再扫：refresh() 里是按当前模式决定显示哪一类设备的。
+            # （原先首次打开只调 refresh()，第一次点「PCIe 设备信息」会显示成 USB）
+            self.dev.set_mode(mode)
             if not self._dev_scanned:
                 self.dev.refresh()
                 self._dev_scanned = True
-            else:
-                self.dev.set_mode(mode)
         self._update_dev_buttons()
         self._layout_side_panels()
         (self.dev.tree if self.dev_visible else self.txt).focus_set()
