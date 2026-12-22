@@ -1168,6 +1168,11 @@ namespace SerialAssist
             try
             {
                 txtReceive.Rtf = _termScreen.RenderRtf();
+                // 整块换 Rtf 会把插入点重置到文档开头（0），ScrollToBottom 只滚视图不动插入点。
+                // 于是点一下接收区让它拿到焦点时，richedit 会「把插入点滚进视野」，
+                // 视图就一下子跳到最上面。这里把插入点一并放到末尾。
+                txtReceive.SelectionStart = txtReceive.TextLength;
+                txtReceive.SelectionLength = 0;
                 ScrollToBottom();
             }
             finally
