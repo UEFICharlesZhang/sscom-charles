@@ -85,8 +85,10 @@ namespace SerialAssist
         // 设备信息（USB / PCIe）：同样嵌在控制区和接收区之间，默认隐藏
         private GroupBox _devBox;
         private DevPanel _dev;
-        private Button btnDev;
+        private Button btnDevUsb;
+        private Button btnDevPci;
         private const int DevPanelW = 366;   // 分组框宽：内部面板左右各留 4 px
+        private static readonly Color DevOnColor = Color.FromArgb(205, 232, 255);
 
         private Stopwatch _stopwatch = new Stopwatch();
         private StreamWriter _logWriter;
@@ -260,10 +262,13 @@ namespace SerialAssist
             btnNes = new Button { Text = "Try it !", Location = new Point(lx, y), Width = 214, Height = 28 };
             btnNes.Click += OnToggleNes;
             y += 34;
-            btnDev = new Button { Text = "设备信息", Location = new Point(lx, y), Width = 214, Height = 28 };
-            btnDev.Click += OnToggleDev;
+            btnDevUsb = new Button { Text = "USB 设备信息", Location = new Point(lx, y), Width = 104, Height = 28, UseVisualStyleBackColor = false };
+            btnDevUsb.Click += OnToggleDev;
+            btnDevPci = new Button { Text = "PCIe 设备信息", Location = new Point(lx + 110, y), Width = 104, Height = 28, UseVisualStyleBackColor = false };
+            btnDevPci.Click += OnToggleDev;
+            y += 34;
             gbTool.Height = y + 38;
-            gbTool.Controls.AddRange(new Control[] { btnCalc, btnNes, btnDev });
+            gbTool.Controls.AddRange(new Control[] { btnCalc, btnNes, btnDevUsb, btnDevPci });
             gy = gbTool.Bottom + 6;
 
             // ===== group 2: display options =====
@@ -383,7 +388,7 @@ namespace SerialAssist
             // ---- 设备信息（USB / PCIe）：同样嵌在控制区和接收区之间，默认隐藏 ----
             _devBox = new GroupBox
             {
-                Text = "设备信息",
+                Text = "USB 设备信息",
                 Location = new Point(266, 8),
                 Size = new Size(DevPanelW, pnlLeft.Height),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
@@ -413,13 +418,31 @@ namespace SerialAssist
             if (show) _nes.Start(); else _nes.Stop();
         }
 
+        // 「USB 设备信息」/「PCIe 设备信息」两个入口：
+        // 点哪个就以哪个模式打开面板；再点一次当前那个就收起，切到另一个就换模式（不重新扫描）。
         private void OnToggleDev(object sender, EventArgs e)
         {
-            bool show = !_devBox.Visible;
+            int mode = (sender == btnDevPci) ? 1 : 0;
+            bool wasVisible = _devBox.Visible;
+            bool show = !(wasVisible && _dev.Mode == mode);
+
+            if (show)
+            {
+                _dev.Mode = mode;
+                _devBox.Text = mode == 1 ? "PCIe 设备信息" : "USB 设备信息";
+            }
             _devBox.Visible = show;
-            btnDev.Text = show ? "隐藏设备" : "设备信息";
+            UpdateDevButtons();
             LayoutSidePanels();
-            if (show) _dev.Reload();
+            if (show && !wasVisible) _dev.Reload();
+        }
+
+        private void UpdateDevButtons()
+        {
+            // 当前打开的那个用浅蓝底色标出来（文字不变，避免两个按钮挤在一行放不下）
+            bool open = _devBox.Visible;
+            btnDevUsb.BackColor = (open && _dev.Mode == 0) ? DevOnColor : SystemColors.Control;
+            btnDevPci.BackColor = (open && _dev.Mode == 1) ? DevOnColor : SystemColors.Control;
         }
 
         // 按「功能区 / 计算器 / NES / 设备 / 接收区」的顺序重新排位并调整窗口宽度。

@@ -1399,7 +1399,7 @@ class DevFrame(tk.Frame):
         self.font_mono = tkfont.Font(family=mono_family, size=9)
         self.font_ui = tkfont.Font(family=ui_family, size=9)
         self._info = {}          # tree item -> [(键, 值), ...]
-        self._mode = tk.StringVar(value="usb")
+        self._mode = "usb"       # "usb" / "pci"
         self._usb_root = None
         self._pci_root = None
         self._detail_lines = 1     # 详情当前有多少行
@@ -1407,19 +1407,10 @@ class DevFrame(tk.Frame):
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 4))
-        # 第一行：USB / PCIe 两个按钮切换显示哪一类设备 + 汇总
-        ttk.Radiobutton(bar, text="USB", value="usb", variable=self._mode,
-                        command=self._apply_mode).pack(side="left")
-        ttk.Radiobutton(bar, text="PCIe", value="pci", variable=self._mode,
-                        command=self._apply_mode).pack(side="left", padx=(2, 6))
+        ttk.Button(bar, text="刷新", command=self.refresh).pack(side="left")
+        ttk.Button(bar, text="复制", command=self._copy_detail).pack(side="left", padx=4)
         self.lbl_sum = ttk.Label(bar, text="", font=self.font_ui)
         self.lbl_sum.pack(side="left", padx=4)
-
-        # 第二行：刷新 / 复制（和 Windows 版一样分两行，面板宽度保持不变）
-        bar2 = ttk.Frame(self)
-        bar2.pack(fill="x", pady=(0, 4))
-        ttk.Button(bar2, text="刷新", command=self.refresh).pack(side="left")
-        ttk.Button(bar2, text="复制", command=self._copy_detail).pack(side="left", padx=4)
 
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True)
@@ -1454,9 +1445,16 @@ class DevFrame(tk.Frame):
         self.refresh()
 
     # ---------------------------------------------------------- 模式切换
+    def set_mode(self, mode):
+        """只显示 USB 或 PCIe 其中一棵子树（另一棵 detach 掉，随时能挂回来）。
+
+        mode: "usb" 或 "pci"，由主窗口的「USB 设备信息」/「PCIe 设备信息」两个按钮传进来。
+        """
+        self._mode = mode
+        self._apply_mode()
+
     def _apply_mode(self):
-        """只显示 USB 或 PCIe 其中一棵子树（另一棵 detach 掉，随时能挂回来）。"""
-        usb = self._mode.get() == "usb"
+        usb = self._mode == "usb"
         mine, other = (self._usb_root, self._pci_root) if usb else (self._pci_root, self._usb_root)
         tops = self.tree.get_children("")
         if other and self.tree.exists(other) and other in tops:
@@ -4707,6 +4705,8 @@ class SerialTool(tk.Tk):
         self.nes_visible = False
         self.dev = None
         self.dev_visible = False
+        self.dev_mode = "usb"      # "usb" / "pci"
+        self._dev_scanned = False  # 第一次打开时才扫一次，之后切换模式不再重扫
 
         # ---- SSH ----
         self._ssh_hosts = []
@@ -4907,8 +4907,15 @@ class SerialTool(tk.Tk):
         self.btn_calc.pack(fill="x", pady=2)
         self.btn_nes = ttk.Button(gb_tool, text="Try it !", command=self._toggle_nes)
         self.btn_nes.pack(fill="x", pady=2)
-        self.btn_dev = ttk.Button(gb_tool, text="设备信息", command=self._toggle_dev)
-        self.btn_dev.pack(fill="x", pady=2)
+        # 「USB 设备信息」/「PCIe 设备信息」两个入口并排一行
+        dev_row = ttk.Frame(gb_tool)
+        dev_row.pack(fill="x", pady=2)
+        self.btn_dev_usb = ttk.Button(dev_row, text="USB 设备信息",
+                                      command=lambda: self._toggle_dev("usb"))
+        self.btn_dev_usb.pack(side="left", fill="x", expand=True, padx=(0, 3))
+        self.btn_dev_pci = ttk.Button(dev_row, text="PCIe 设备信息",
+                                      command=lambda: self._toggle_dev("pci"))
+        self.btn_dev_pci.pack(side="left", fill="x", expand=True, padx=(3, 0))
 
         # 弹性空白：把下面两组推到底部（与 Windows 版布局一致）
         tk.Frame(left).pack(fill="both", expand=True)
@@ -4959,7 +4966,7 @@ class SerialTool(tk.Tk):
         self.nes.pack(fill="both", expand=True)
 
         # ---------- 设备信息（USB / PCIe）：同样嵌在控制区和接收区之间，默认隐藏 ----------
-        self.dev_box = ttk.LabelFrame(main, text="设备信息", padding=6)
+        self.dev_box = ttk.LabelFrame(main, text="USB 设备信息", padding=6)
         self.dev = DevFrame(self.dev_box, self.mono_family, self.ui_family)
         self.dev.pack(fill="both", expand=True)
 
@@ -5054,14 +5061,30 @@ class SerialTool(tk.Tk):
             self.nes.stop()
             self.txt.focus_set()
 
-    # 设备信息（USB / PCIe）：同样嵌在控制区右边
-    def _toggle_dev(self):
-        self.dev_visible = not self.dev_visible
-        self.btn_dev.configure(text="隐藏设备" if self.dev_visible else "设备信息")
-        if self.dev_visible:
-            self.dev.refresh()
+    # 设备信息：「USB 设备信息」/「PCIe 设备信息」两个入口，嵌在控制区右边。
+    # 点哪个就以哪个模式打开面板；再点一次当前那个就收起，切到另一个只换模式（不重新扫）。
+    def _toggle_dev(self, mode):
+        show = not (self.dev_visible and self.dev_mode == mode)
+        self.dev_visible = show
+        if show:
+            self.dev_mode = mode
+            self.dev_box.configure(text="PCIe 设备信息" if mode == "pci" else "USB 设备信息")
+            if not self._dev_scanned:
+                self.dev.refresh()
+                self._dev_scanned = True
+            else:
+                self.dev.set_mode(mode)
+        self._update_dev_buttons()
         self._layout_side_panels()
         (self.dev.tree if self.dev_visible else self.txt).focus_set()
+
+    def _update_dev_buttons(self):
+        # 当前打开的那个按钮标成「按下」状态（用 ttk 的 state，主题相关的样式都能跟着走）
+        for btn, mode in ((self.btn_dev_usb, "usb"), (self.btn_dev_pci, "pci")):
+            if self.dev_visible and self.dev_mode == mode:
+                btn.state(["pressed"])
+            else:
+                btn.state(["!pressed"])
 
     # 按「功能区 / 计算器 / NES / 设备 / 接收区」的顺序重新排位，再按内容调整窗口大小
     def _layout_side_panels(self):

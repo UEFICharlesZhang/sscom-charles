@@ -97,8 +97,6 @@ namespace SerialAssist
     {
         private TreeView _tree;
         private TextBox _detail;
-        private Button _btnUsb;
-        private Button _btnPci;
         private Button _btnRefresh;
         private Button _btnDeep;
         private Button _btnCopy;
@@ -111,30 +109,34 @@ namespace SerialAssist
 
         // 树至少留这么高，详情再长也不能把树挤没
         private const int TreeMinH = 60;
-        private static readonly Color ModeOnColor = Color.FromArgb(205, 232, 255);
+
+        // 0 = USB 设备信息，1 = PCIe 设备信息（由主窗口那两个按钮切）
+        public int Mode
+        {
+            get { return _mode; }
+            set
+            {
+                if (_mode == value) return;
+                _mode = value;
+                ApplyMode();
+            }
+        }
 
         public DevPanel()
         {
             Dock = DockStyle.Fill;
             BorderStyle = BorderStyle.None;
 
-            // 第一行：USB / PCIe 两个模式按钮 + 状态
-            _btnUsb = new Button { Text = "USB", Location = new Point(4, 2), Size = new Size(64, 26), UseVisualStyleBackColor = false };
-            _btnUsb.Click += delegate { SetMode(0); };
-            _btnPci = new Button { Text = "PCIe", Location = new Point(72, 2), Size = new Size(64, 26), UseVisualStyleBackColor = false };
-            _btnPci.Click += delegate { SetMode(1); };
-
-            // 第二行：刷新 / 深度扫描 / 复制
-            _btnRefresh = new Button { Text = "刷新", Location = new Point(4, 32), Size = new Size(58, 26) };
+            _btnRefresh = new Button { Text = "刷新", Location = new Point(4, 2), Size = new Size(58, 26) };
             _btnRefresh.Click += OnRefresh;
-            _btnDeep = new Button { Text = "深度扫描", Location = new Point(66, 32), Size = new Size(84, 26) };
+            _btnDeep = new Button { Text = "深度扫描", Location = new Point(66, 2), Size = new Size(84, 26) };
             _btnDeep.Click += OnDeepScan;
-            _btnCopy = new Button { Text = "复制", Location = new Point(154, 32), Size = new Size(58, 26) };
+            _btnCopy = new Button { Text = "复制", Location = new Point(154, 2), Size = new Size(58, 26) };
             _btnCopy.Click += OnCopy;
 
             _lblStatus = new Label
             {
-                Location = new Point(144, 8),
+                Location = new Point(218, 8),
                 Size = new Size(120, 18),
                 AutoSize = false,
                 AutoEllipsis = true,
@@ -156,29 +158,16 @@ namespace SerialAssist
             {
                 Multiline = true,
                 ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
+                // 横向滚动条必须有：详情里有很长的行（硬件 ID、描述符原始字节），
+                // 只给纵向滚动条的话长行会被直接截掉，看起来就像被折叠了
+                ScrollBars = ScrollBars.Both,
                 Location = new Point(4, 240),
                 Size = new Size(300, 120),
                 WordWrap = false
             };
 
-            Controls.AddRange(new Control[] { _btnUsb, _btnPci, _btnRefresh, _btnDeep, _btnCopy, _lblStatus, _tree, _detail });
-            UpdateModeButtons();
+            Controls.AddRange(new Control[] { _btnRefresh, _btnDeep, _btnCopy, _lblStatus, _tree, _detail });
             LayoutControls();
-        }
-
-        private void UpdateModeButtons()
-        {
-            _btnUsb.BackColor = _mode == 0 ? ModeOnColor : SystemColors.Control;
-            _btnPci.BackColor = _mode == 1 ? ModeOnColor : SystemColors.Control;
-        }
-
-        // USB / PCIe 两个按钮切换显示哪一类设备
-        private void SetMode(int mode)
-        {
-            if (_mode == mode) return;
-            _mode = mode;
-            ApplyMode();
         }
 
         private static bool IsPci(DevNode n)
@@ -188,7 +177,6 @@ namespace SerialAssist
 
         private void ApplyMode()
         {
-            UpdateModeButtons();
             bool pci = _mode == 1;
 
             _tree.BeginUpdate();
@@ -225,7 +213,7 @@ namespace SerialAssist
         {
             if (_tree == null) return;
             int pad = 4;
-            int top = 62;
+            int top = 32;
             int avail = Math.Max(120, ClientSize.Height - top - pad * 3);
 
             // 行高要在挂到窗体之后量：构造时面板还没有父容器，_detail.Font 还是默认字体，
@@ -238,18 +226,19 @@ namespace SerialAssist
             catch { }
             if (_detailLineH < 8) _detailLineH = 16;
 
-            // 详情高度贴合内容：正好放下当前这么多行，不折行也不留空白行。
+            // 详情高度贴合内容：正好放下当前这么多行（+ 横向滚动条占的那一条），不折行也不留空白行。
             // 内容太长时给树留够最小高度，详情自己出滚动条。
-            int detailH = _detailLines * _detailLineH + 8;
-            int maxDetail = Math.Max(_detailLineH + 8, avail - TreeMinH);
+            int hbar = SystemInformation.HorizontalScrollBarHeight;
+            int detailH = _detailLines * _detailLineH + 8 + hbar;
+            int maxDetail = Math.Max(_detailLineH + 8 + hbar, avail - TreeMinH);
             if (detailH > maxDetail) detailH = maxDetail;
-            if (detailH < 24) detailH = 24;
+            if (detailH < 24 + hbar) detailH = 24 + hbar;
 
             int treeH = Math.Max(TreeMinH, avail - detailH);
             int w = Math.Max(60, ClientSize.Width - pad * 2);
             _tree.SetBounds(pad, top, w, treeH);
             _detail.SetBounds(pad, top + treeH + pad, w, detailH);
-            _lblStatus.Width = Math.Max(40, ClientSize.Width - 144 - pad);
+            _lblStatus.Width = Math.Max(40, ClientSize.Width - 218 - pad);
         }
 
         public void Reload() { OnRefresh(this, EventArgs.Empty); }
