@@ -97,31 +97,44 @@ namespace SerialAssist
     {
         private TreeView _tree;
         private TextBox _detail;
+        private Button _btnUsb;
+        private Button _btnPci;
         private Button _btnRefresh;
         private Button _btnDeep;
         private Button _btnCopy;
         private Label _lblStatus;
-        private int _detailLineH = 16;
 
-        // 详情固定 10 行：实测详情内容一般就 10 行上下，按比例分（2/5）会多出六七行空白，
-        // 剩下的高度全部给树。
-        private const int DetailLines = 10;
+        private int _detailLineH = 16;
+        private int _detailLines = 1;                    // 详情当前有多少行（决定详情框高度）
+        private List<DevNode> _all = new List<DevNode>();
+        private int _mode;                              // 0 = USB，1 = PCIe
+
+        // 树至少留这么高，详情再长也不能把树挤没
+        private const int TreeMinH = 60;
+        private static readonly Color ModeOnColor = Color.FromArgb(205, 232, 255);
 
         public DevPanel()
         {
             Dock = DockStyle.Fill;
             BorderStyle = BorderStyle.None;
 
-            _btnRefresh = new Button { Text = "刷新", Location = new Point(4, 2), Size = new Size(58, 26) };
+            // 第一行：USB / PCIe 两个模式按钮 + 状态
+            _btnUsb = new Button { Text = "USB", Location = new Point(4, 2), Size = new Size(64, 26), UseVisualStyleBackColor = false };
+            _btnUsb.Click += delegate { SetMode(0); };
+            _btnPci = new Button { Text = "PCIe", Location = new Point(72, 2), Size = new Size(64, 26), UseVisualStyleBackColor = false };
+            _btnPci.Click += delegate { SetMode(1); };
+
+            // 第二行：刷新 / 深度扫描 / 复制
+            _btnRefresh = new Button { Text = "刷新", Location = new Point(4, 32), Size = new Size(58, 26) };
             _btnRefresh.Click += OnRefresh;
-            _btnDeep = new Button { Text = "深度扫描", Location = new Point(66, 2), Size = new Size(84, 26) };
+            _btnDeep = new Button { Text = "深度扫描", Location = new Point(66, 32), Size = new Size(84, 26) };
             _btnDeep.Click += OnDeepScan;
-            _btnCopy = new Button { Text = "复制", Location = new Point(154, 2), Size = new Size(58, 26) };
+            _btnCopy = new Button { Text = "复制", Location = new Point(154, 32), Size = new Size(58, 26) };
             _btnCopy.Click += OnCopy;
 
             _lblStatus = new Label
             {
-                Location = new Point(218, 8),
+                Location = new Point(144, 8),
                 Size = new Size(120, 18),
                 AutoSize = false,
                 AutoEllipsis = true,
@@ -149,8 +162,56 @@ namespace SerialAssist
                 WordWrap = false
             };
 
-            Controls.AddRange(new Control[] { _btnRefresh, _btnDeep, _btnCopy, _lblStatus, _tree, _detail });
+            Controls.AddRange(new Control[] { _btnUsb, _btnPci, _btnRefresh, _btnDeep, _btnCopy, _lblStatus, _tree, _detail });
+            UpdateModeButtons();
             LayoutControls();
+        }
+
+        private void UpdateModeButtons()
+        {
+            _btnUsb.BackColor = _mode == 0 ? ModeOnColor : SystemColors.Control;
+            _btnPci.BackColor = _mode == 1 ? ModeOnColor : SystemColors.Control;
+        }
+
+        // USB / PCIe 两个按钮切换显示哪一类设备
+        private void SetMode(int mode)
+        {
+            if (_mode == mode) return;
+            _mode = mode;
+            ApplyMode();
+        }
+
+        private static bool IsPci(DevNode n)
+        {
+            return n.Text.StartsWith("PCI");
+        }
+
+        private void ApplyMode()
+        {
+            UpdateModeButtons();
+            bool pci = _mode == 1;
+
+            _tree.BeginUpdate();
+            try
+            {
+                _tree.Nodes.Clear();
+                foreach (DevNode n in _all)
+                    if (IsPci(n) == pci) _tree.Nodes.Add(MakeNode(n));
+                _tree.ExpandAll();
+            }
+            finally
+            {
+                _tree.EndUpdate();
+            }
+
+            ShowDetail(null);
+            if (_tree.Nodes.Count == 0) return;
+
+            // 根节点自己没有详情（它只是个分类标题）时，直接选中下面第一个设备
+            TreeNode pick = _tree.Nodes[0];
+            List<string[]> info = pick.Tag as List<string[]>;
+            if ((info == null || info.Count == 0) && pick.Nodes.Count > 0) pick = pick.Nodes[0];
+            _tree.SelectedNode = pick;
         }
 
         // 面板高度跟着外框走（和左侧功能区一样高），所以控件位置要自己算
@@ -164,7 +225,7 @@ namespace SerialAssist
         {
             if (_tree == null) return;
             int pad = 4;
-            int top = 32;
+            int top = 62;
             int avail = Math.Max(120, ClientSize.Height - top - pad * 3);
 
             // 行高要在挂到窗体之后量：构造时面板还没有父容器，_detail.Font 还是默认字体，
@@ -177,15 +238,18 @@ namespace SerialAssist
             catch { }
             if (_detailLineH < 8) _detailLineH = 16;
 
-            // 详情按固定行数算高度（外加边框余量），不够分时才退化成按比例
-            int detailH = Math.Max(60, _detailLineH * DetailLines + 8);
-            if (detailH > avail - 60) detailH = Math.Max(60, avail / 2);
+            // 详情高度贴合内容：正好放下当前这么多行，不折行也不留空白行。
+            // 内容太长时给树留够最小高度，详情自己出滚动条。
+            int detailH = _detailLines * _detailLineH + 8;
+            int maxDetail = Math.Max(_detailLineH + 8, avail - TreeMinH);
+            if (detailH > maxDetail) detailH = maxDetail;
+            if (detailH < 24) detailH = 24;
 
-            int treeH = Math.Max(60, avail - detailH);
+            int treeH = Math.Max(TreeMinH, avail - detailH);
             int w = Math.Max(60, ClientSize.Width - pad * 2);
             _tree.SetBounds(pad, top, w, treeH);
             _detail.SetBounds(pad, top + treeH + pad, w, detailH);
-            _lblStatus.Width = Math.Max(40, ClientSize.Width - 218 - pad);
+            _lblStatus.Width = Math.Max(40, ClientSize.Width - 144 - pad);
         }
 
         public void Reload() { OnRefresh(this, EventArgs.Empty); }
@@ -307,20 +371,9 @@ namespace SerialAssist
 
         private void Fill(List<DevNode> roots, string status)
         {
-            _tree.BeginUpdate();
-            try
-            {
-                _tree.Nodes.Clear();
-                foreach (DevNode n in roots) _tree.Nodes.Add(MakeNode(n));
-                _tree.ExpandAll();
-            }
-            finally
-            {
-                _tree.EndUpdate();
-            }
+            _all = roots ?? new List<DevNode>();
             _lblStatus.Text = status ?? "";
-            ShowDetail(null);
-            if (_tree.Nodes.Count > 0) _tree.SelectedNode = _tree.Nodes[0];
+            ApplyMode();
         }
 
         private static TreeNode MakeNode(DevNode n)
@@ -338,15 +391,21 @@ namespace SerialAssist
 
         private void ShowDetail(List<string[]> info)
         {
-            StringBuilder sb = new StringBuilder();
+            // 末尾不留空行（Lines 末尾多一个 "\r\n" 会在框里多出一行空白）
+            List<string> lines = new List<string>();
             if (info != null)
             {
                 foreach (string[] kv in info)
-                    sb.Append(kv[0]).Append(": ").Append(kv[1]).Append("\r\n");
+                    if (kv != null && kv.Length >= 2 && !string.IsNullOrEmpty(kv[1]))
+                        lines.Add(kv[0] + ": " + kv[1]);
             }
-            _detail.Text = sb.ToString();
+            _detail.Lines = lines.ToArray();
             _detail.SelectionStart = 0;
             _detail.SelectionLength = 0;
+
+            // 详情框高度跟着内容走
+            _detailLines = Math.Max(1, lines.Count);
+            LayoutControls();
         }
 
         private void OnCopy(object sender, EventArgs e)

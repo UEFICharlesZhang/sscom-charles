@@ -14,6 +14,8 @@
      （`--usb-deep-scan`）重跑，UAC 点取消就只提示
    - **Linux**：直接读 `/sys/bus/usb` 和 `/sys/bus/pci`，不需要 root，也不需要 `lsusb` / `lspci`；
      装了 hwdata（`usb.ids` / `pci.ids`）就用来补厂商和设备名
+   - 面板顶上「USB」「PCIe」两个按钮切换显示哪一类设备；详情框高度跟着内容走，
+     正好放下当前节点的键值行，不折行、末尾不留空白行，太长时自己出滚动条
 2. **窗口标题版本号升到 v1.1.9**：`Charles 的串口调试小助手 v1.1.9` / `Charles Serial Tool v1.1.9`
 
 如实说明：面板里的 `V2 连接标志` 是驱动对这条连接的报告，实测纯 USB 2.0 设备也会被标成"支持 SuperSpeed"，

@@ -1399,21 +1399,37 @@ class DevFrame(tk.Frame):
         self.font_mono = tkfont.Font(family=mono_family, size=9)
         self.font_ui = tkfont.Font(family=ui_family, size=9)
         self._info = {}          # tree item -> [(键, 值), ...]
+        self._mode = tk.StringVar(value="usb")
+        self._usb_root = None
+        self._pci_root = None
+        self._detail_lines = 1     # 详情当前有多少行
+        self._detail_h = 0         # 上一次设给详情框的行数（避免 Configure 里来回改）
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 4))
-        ttk.Button(bar, text="刷新", command=self.refresh).pack(side="left")
-        ttk.Button(bar, text="复制", command=self._copy_detail).pack(side="left", padx=4)
+        # 第一行：USB / PCIe 两个按钮切换显示哪一类设备 + 汇总
+        ttk.Radiobutton(bar, text="USB", value="usb", variable=self._mode,
+                        command=self._apply_mode).pack(side="left")
+        ttk.Radiobutton(bar, text="PCIe", value="pci", variable=self._mode,
+                        command=self._apply_mode).pack(side="left", padx=(2, 6))
         self.lbl_sum = ttk.Label(bar, text="", font=self.font_ui)
         self.lbl_sum.pack(side="left", padx=4)
 
+        # 第二行：刷新 / 复制（和 Windows 版一样分两行，面板宽度保持不变）
+        bar2 = ttk.Frame(self)
+        bar2.pack(fill="x", pady=(0, 4))
+        ttk.Button(bar2, text="刷新", command=self.refresh).pack(side="left")
+        ttk.Button(bar2, text="复制", command=self._copy_detail).pack(side="left", padx=4)
+
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True)
-        # 详情固定 10 行（height=10 就是它的高度），其余高度全部给树；
+        # 详情高度贴合内容（weight=0），其余高度全部给树；
         # 两行都 weight=1 的话详情会被拉成 20 多行，底部留一大片空白。
         body.rowconfigure(0, weight=1)
         body.rowconfigure(1, weight=0)
+        body.rowconfigure(2, weight=0)
         body.columnconfigure(0, weight=1)
+        self.body = body
 
         self.tree = ttk.Treeview(body, show="tree", height=12)
         self.tree.column("#0", width=330)
@@ -1422,35 +1438,57 @@ class DevFrame(tk.Frame):
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
 
-        self.detail = tk.Text(body, height=10, width=44, wrap="word", font=self.font_mono,
+        # wrap="none" + 横向滚动条：长行不折行（折行会让贴合内容算出来的高度不准）
+        self.detail = tk.Text(body, height=1, width=44, wrap="none", font=self.font_mono,
                               state="disabled", padx=4, pady=2)
         dvsb = ttk.Scrollbar(body, orient="vertical", command=self.detail.yview)
-        self.detail.configure(yscrollcommand=dvsb.set)
+        dhsb = ttk.Scrollbar(body, orient="horizontal", command=self.detail.xview)
+        self.detail.configure(yscrollcommand=dvsb.set, xscrollcommand=dhsb.set)
         self.detail.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
         dvsb.grid(row=1, column=1, sticky="ns", pady=(4, 0))
+        dhsb.grid(row=2, column=0, sticky="ew")
 
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        # 面板高度定了之后（第一次 Configure）再按实际高度收一次详情高度
+        self.body.bind("<Configure>", lambda _e: self._fit_detail(self._detail_lines))
         self.refresh()
+
+    # ---------------------------------------------------------- 模式切换
+    def _apply_mode(self):
+        """只显示 USB 或 PCIe 其中一棵子树（另一棵 detach 掉，随时能挂回来）。"""
+        usb = self._mode.get() == "usb"
+        mine, other = (self._usb_root, self._pci_root) if usb else (self._pci_root, self._usb_root)
+        tops = self.tree.get_children("")
+        if other and self.tree.exists(other) and other in tops:
+            self.tree.detach(other)
+        if mine and self.tree.exists(mine) and mine not in self.tree.get_children(""):
+            self.tree.move(mine, "", "end")
+
+        tops = self.tree.get_children("")
+        if not tops:
+            self._show_detail(None)
+            return
+        # 根节点只是个分类标题，没有详情；直接选中下面第一个设备
+        pick = tops[0]
+        if not self._info.get(pick) and self.tree.get_children(pick):
+            pick = self.tree.get_children(pick)[0]
+        self.tree.selection_set(pick)
+        self.tree.see(pick)
+        self._on_select()
 
     # ---------------------------------------------------------- 刷新
     def refresh(self):
-        keep = self.tree.selection()
-        keep = keep[0] if keep else None
         for item in self.tree.get_children(""):
             self.tree.delete(item)
         self._info = {}
 
-        usb_root = self.tree.insert("", "end", text="USB", open=True)
-        n_usb = self._fill_usb(usb_root)
-        pci_root = self.tree.insert("", "end", text="PCI / PCIe", open=True)
-        n_pci = self._fill_pci(pci_root)
+        self._usb_root = self.tree.insert("", "end", text="USB", open=True)
+        n_usb = self._fill_usb(self._usb_root)
+        self._pci_root = self.tree.insert("", "end", text="PCI / PCIe", open=True)
+        n_pci = self._fill_pci(self._pci_root)
         self.lbl_sum.configure(text="USB %d 个节点 / PCIe %d 个设备" % (n_usb, n_pci))
 
-        if keep and self.tree.exists(keep):
-            self.tree.selection_set(keep)
-            self.tree.see(keep)
-        else:
-            self._show_detail(None)
+        self._apply_mode()
 
     # ---------------------------------------------------------- USB
     def _fill_usb(self, root):
@@ -1671,13 +1709,36 @@ class DevFrame(tk.Frame):
 
     def _show_detail(self, item):
         lines = self._info.get(item, [])
+        texts = ["%-12s %s" % (k, v) for k, v in lines if v]
         self.detail.configure(state="normal")
         self.detail.delete("1.0", "end")
-        for k, v in lines:
-            if not v:
-                continue
-            self.detail.insert("end", "%-12s %s\n" % (k, v))
+        # 末尾不加换行，否则会多出一行空白
+        if texts:
+            self.detail.insert("end", "\n".join(texts))
         self.detail.configure(state="disabled")
+        self._detail_lines = len(texts)
+        self._fit_detail(len(texts))
+
+    def _fit_detail(self, n):
+        """详情框高度贴合内容：正好放下 n 行，不折行也不留空白行。
+
+        内容太多时给树留够最小高度（120px），详情自己出滚动条。
+        """
+        n = max(1, n)
+        try:
+            lh = self.font_mono.metrics("linespace") or 18
+            total = self.body.winfo_height()
+        except tk.TclError:
+            lh, total = 18, 0
+        if total > 1:
+            reserve = 120 + 4 + 18          # 树的最小高度 + 间距 + 横向滚动条
+            n = min(n, max(1, (total - reserve) // lh))
+        else:
+            n = min(n, 40)
+        if n == self._detail_h:
+            return
+        self._detail_h = n
+        self.detail.configure(height=n)
 
     def _copy_detail(self):
         text = self.detail.get("1.0", "end-1c")
