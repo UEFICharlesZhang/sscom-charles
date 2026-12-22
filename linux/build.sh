@@ -4,7 +4,8 @@
 # 用法：
 #   ./build.sh
 # 产物：
-#   dist/serial-tool      （约 46 MB，glibc >= 2.14，CentOS 7 / Ubuntu 16.04 及以上可直接运行）
+#   dist/CharlesTool      （约 46 MB，glibc >= 2.14，CentOS 7 / Ubuntu 16.04 及以上可直接运行）
+#   二进制名和 Windows 版（CharlesTool.exe）保持一致
 #
 # 为什么要用 python-build-standalone：
 #   用发行版自带的 Python 打包会把二进制绑死到构建机的 glibc（例如 Debian 13 = 2.41），
@@ -66,12 +67,12 @@ echo "==> 安装 PyInstaller"
 
 # 4. 打包
 echo "==> 打包"
-rm -rf build dist serial-tool.spec
-"$PY" -m PyInstaller -F -y --clean --name serial-tool \
+rm -rf build dist CharlesTool.spec
+"$PY" -m PyInstaller -F -y --clean --name CharlesTool \
   --add-data "$FONT_DIR:fonts" serial_tool.py
 
 echo
 echo "==> 完成"
-ls -lh dist/serial-tool
+ls -lh dist/CharlesTool
 echo "glibc 需求："
-objdump -T dist/serial-tool 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
+objdump -T dist/CharlesTool 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3

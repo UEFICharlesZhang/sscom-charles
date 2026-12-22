@@ -65,17 +65,17 @@ jobs:
       - name: Verify output
         run: |
           set -e
-          test -x linux/dist/serial-tool
-          file linux/dist/serial-tool
-          ls -lh linux/dist/serial-tool
+          test -x linux/dist/CharlesTool
+          file linux/dist/CharlesTool
+          ls -lh linux/dist/CharlesTool
           echo "--- glibc 需求 ---"
-          objdump -T linux/dist/serial-tool | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
+          objdump -T linux/dist/CharlesTool | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3
           echo "--- 依赖的系统库 ---"
-          ldd linux/dist/serial-tool | awk '{print $1}' | sort -u
+          ldd linux/dist/CharlesTool | awk '{print $1}' | sort -u
 
       - name: Smoke test (无显示器应给出中文提示并退出)
         run: |
-          out=$(env -u DISPLAY -u WAYLAND_DISPLAY ./linux/dist/serial-tool 2>&1 || true)
+          out=$(env -u DISPLAY -u WAYLAND_DISPLAY ./linux/dist/CharlesTool 2>&1 || true)
           echo "$out"
           echo "$out" | grep -q "图形显示环境" || { echo "smoke test failed"; exit 1; }
           echo "smoke test OK"
@@ -84,7 +84,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-bin
-          path: linux/dist/serial-tool
+          path: linux/dist/CharlesTool
           if-no-files-found: error
 
   release:
@@ -116,10 +116,10 @@ jobs:
           set -e
           tag="${GITHUB_REF#refs/tags/}"
           win="CharlesTool-${tag}.exe"
-          lin="serial-tool-${tag}-linux-x86_64"
+          lin="CharlesTool-${tag}-linux-x86_64"
 
           cp dist-windows/CharlesTool.exe "$win"
-          cp dist-linux/serial-tool "$lin"
+          cp dist-linux/CharlesTool "$lin"
           chmod +x "$lin"
           ls -lh "$win" "$lin"
 
