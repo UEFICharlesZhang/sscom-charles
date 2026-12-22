@@ -1,0 +1,340 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Text;
+using System.Windows.Forms;
+
+namespace SerialAssist
+{
+    // ------------------------------------------------------------------
+    // 设备树节点：显示文本 + 详情（键值对）+ 子节点。
+    // 深度扫描要在提权的子进程里跑，结果靠「文本序列化」传回来，所以这里自带读写。
+    // ------------------------------------------------------------------
+    internal sealed class DevNode
+    {
+        public string Text = "";
+        public List<string[]> Info = new List<string[]>();   // [键, 值]
+        public List<DevNode> Children = new List<DevNode>();
+
+        public DevNode() { }
+
+        public DevNode(string text) { Text = text; }
+
+        public void Add(string key, string value)
+        {
+            if (string.IsNullOrEmpty(value)) return;
+            Info.Add(new string[] { key, value });
+        }
+
+        private static string Clean(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Trim();
+        }
+
+        // 行格式：
+        //   N <TAB> 深度 <TAB> 显示文本
+        //   I <TAB> 键 <TAB> 值
+        public void Write(StringBuilder sb, int depth)
+        {
+            sb.Append("N\t").Append(depth).Append('\t').Append(Clean(Text)).Append('\n');
+            foreach (string[] kv in Info)
+                sb.Append("I\t").Append(Clean(kv[0])).Append('\t').Append(Clean(kv[1])).Append('\n');
+            foreach (DevNode c in Children) c.Write(sb, depth + 1);
+        }
+
+        public static string Serialize(List<DevNode> roots)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (DevNode n in roots) n.Write(sb, 0);
+            return sb.ToString();
+        }
+
+        public static List<DevNode> Parse(string text)
+        {
+            List<DevNode> roots = new List<DevNode>();
+            if (string.IsNullOrEmpty(text)) return roots;
+            List<DevNode> stack = new List<DevNode>();   // stack[i] = 深度 i 的节点
+            foreach (string raw in text.Split('\n'))
+            {
+                string line = raw.TrimEnd('\r');
+                if (line.Length < 2 || line[1] != '\t') continue;
+                string rest = line.Substring(2);
+                if (line[0] == 'N')
+                {
+                    int depth = 0;
+                    string txt = rest;
+                    int tab = rest.IndexOf('\t');
+                    if (tab > 0 && int.TryParse(rest.Substring(0, tab), out depth))
+                        txt = rest.Substring(tab + 1);
+                    else
+                        depth = 0;
+                    DevNode node = new DevNode(txt);
+                    while (stack.Count > depth) stack.RemoveAt(stack.Count - 1);
+                    if (depth == 0 || stack.Count == 0) roots.Add(node);
+                    else stack[stack.Count - 1].Children.Add(node);
+                    stack.Add(node);
+                }
+                else if (line[0] == 'I')
+                {
+                    if (stack.Count == 0) continue;
+                    int tab = rest.IndexOf('\t');
+                    string key = tab >= 0 ? rest.Substring(0, tab) : rest;
+                    string val = tab >= 0 ? rest.Substring(tab + 1) : "";
+                    stack[stack.Count - 1].Add(key, val);
+                }
+            }
+            return roots;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 设备信息面板：上面是树（USB 拓扑 / PCIe 列表），下面是详情
+    // ------------------------------------------------------------------
+    internal sealed class DevPanel : Panel
+    {
+        private TreeView _tree;
+        private TextBox _detail;
+        private Button _btnRefresh;
+        private Button _btnDeep;
+        private Button _btnCopy;
+        private Label _lblStatus;
+
+        public DevPanel()
+        {
+            Dock = DockStyle.Fill;
+            BorderStyle = BorderStyle.None;
+
+            _btnRefresh = new Button { Text = "刷新", Location = new Point(4, 2), Size = new Size(58, 26) };
+            _btnRefresh.Click += OnRefresh;
+            _btnDeep = new Button { Text = "深度扫描", Location = new Point(66, 2), Size = new Size(84, 26) };
+            _btnDeep.Click += OnDeepScan;
+            _btnCopy = new Button { Text = "复制", Location = new Point(154, 2), Size = new Size(58, 26) };
+            _btnCopy.Click += OnCopy;
+
+            _lblStatus = new Label
+            {
+                Location = new Point(218, 8),
+                Size = new Size(120, 18),
+                AutoSize = false,
+                AutoEllipsis = true,
+                Text = ""
+            };
+
+            _tree = new TreeView
+            {
+                Location = new Point(4, 32),
+                Size = new Size(300, 200),
+                HideSelection = false,
+                FullRowSelect = true,
+                ShowLines = true,
+                ShowPlusMinus = true
+            };
+            _tree.AfterSelect += OnAfterSelect;
+
+            _detail = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Location = new Point(4, 240),
+                Size = new Size(300, 120),
+                WordWrap = false
+            };
+
+            Controls.AddRange(new Control[] { _btnRefresh, _btnDeep, _btnCopy, _lblStatus, _tree, _detail });
+            LayoutControls();
+        }
+
+        // 面板高度跟着外框走（和左侧功能区一样高），所以控件位置要自己算
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutControls();
+        }
+
+        private void LayoutControls()
+        {
+            if (_tree == null) return;
+            int pad = 4;
+            int top = 32;
+            int avail = Math.Max(120, ClientSize.Height - top - pad * 3);
+            int detailH = Math.Max(60, avail * 2 / 5);
+            int treeH = Math.Max(60, avail - detailH);
+            int w = Math.Max(60, ClientSize.Width - pad * 2);
+            _tree.SetBounds(pad, top, w, treeH);
+            _detail.SetBounds(pad, top + treeH + pad, w, detailH);
+            _lblStatus.Width = Math.Max(40, ClientSize.Width - 218 - pad);
+        }
+
+        public void Reload() { OnRefresh(this, EventArgs.Empty); }
+
+        private void OnRefresh(object sender, EventArgs e)
+        {
+            try
+            {
+                string summary;
+                List<DevNode> roots = DevEnum.ScanBasic(out summary);
+                Fill(roots, summary);
+            }
+            catch (Exception ex)
+            {
+                _lblStatus.Text = "扫描失败: " + ex.Message;
+            }
+        }
+
+        // 深度扫描：先在本进程里直接走 hub IOCTL（Win11 上普通用户就够了），
+        // 只有真的被拒绝访问才拉一个提权的子进程重跑，结果靠文本传回来。
+        private void OnDeepScan(object sender, EventArgs e)
+        {
+            _btnDeep.Enabled = false;
+            _lblStatus.Text = "深度扫描中…";
+
+            System.Threading.Thread t = new System.Threading.Thread(delegate()
+            {
+                List<DevNode> roots = null;
+                bool denied = false;
+                string err = null;
+                try { roots = DevEnum.ScanDeep(out denied); }
+                catch (Exception ex) { err = ex.Message; }
+
+                List<DevNode> r = roots;
+                bool d = denied;
+                string er = err;
+                try { BeginInvoke((Action)(() => OnDeepDone(r, d, er))); }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void OnDeepDone(List<DevNode> roots, bool denied, string err)
+        {
+            if (err != null)
+            {
+                _btnDeep.Enabled = true;
+                _lblStatus.Text = "扫描失败: " + err;
+                return;
+            }
+            if (roots != null && !denied)
+            {
+                _btnDeep.Enabled = true;
+                Fill(roots, "深度扫描完成");
+                return;
+            }
+            RunElevated();
+        }
+
+        // 进程内被拒绝访问：用一个提权的子进程跑，结果写成文本再读回来
+        private void RunElevated()
+        {
+            string outFile = Path.Combine(Path.GetTempPath(), "charlestool_usbdeep.txt");
+            try { if (File.Exists(outFile)) File.Delete(outFile); } catch { }
+
+            _lblStatus.Text = "需要管理员权限，正在提权…";
+
+            ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath,
+                "--usb-deep-scan \"" + outFile + "\"");
+            psi.UseShellExecute = true;   // Verb 只能配合 ShellExecute
+            psi.Verb = "runas";
+            try
+            {
+                Process p = Process.Start(psi);
+                p.EnableRaisingEvents = true;
+                p.Exited += delegate
+                {
+                    try { BeginInvoke((Action)(() => OnElevatedDone(outFile))); } catch { }
+                };
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                // 用户在 UAC 弹窗上点了取消（错误码 1223）
+                _btnDeep.Enabled = true;
+                _lblStatus.Text = "已取消：深度扫描需要管理员权限";
+            }
+            catch (Exception ex)
+            {
+                _btnDeep.Enabled = true;
+                _lblStatus.Text = "启动失败: " + ex.Message;
+            }
+        }
+
+        private void OnElevatedDone(string outFile)
+        {
+            _btnDeep.Enabled = true;
+            try
+            {
+                if (!File.Exists(outFile))
+                {
+                    _lblStatus.Text = "深度扫描失败（子进程没有输出）";
+                    return;
+                }
+                string text = File.ReadAllText(outFile, Encoding.UTF8);
+                List<DevNode> roots = DevNode.Parse(text);
+                if (roots.Count == 0)
+                {
+                    _lblStatus.Text = "深度扫描没有结果";
+                    return;
+                }
+                Fill(roots, "深度扫描完成");
+            }
+            catch (Exception ex)
+            {
+                _lblStatus.Text = "读取结果失败: " + ex.Message;
+            }
+        }
+
+        private void Fill(List<DevNode> roots, string status)
+        {
+            _tree.BeginUpdate();
+            try
+            {
+                _tree.Nodes.Clear();
+                foreach (DevNode n in roots) _tree.Nodes.Add(MakeNode(n));
+                _tree.ExpandAll();
+            }
+            finally
+            {
+                _tree.EndUpdate();
+            }
+            _lblStatus.Text = status ?? "";
+            ShowDetail(null);
+            if (_tree.Nodes.Count > 0) _tree.SelectedNode = _tree.Nodes[0];
+        }
+
+        private static TreeNode MakeNode(DevNode n)
+        {
+            TreeNode t = new TreeNode(n.Text);
+            t.Tag = n.Info;
+            foreach (DevNode c in n.Children) t.Nodes.Add(MakeNode(c));
+            return t;
+        }
+
+        private void OnAfterSelect(object sender, TreeViewEventArgs e)
+        {
+            ShowDetail(e.Node == null ? null : e.Node.Tag as List<string[]>);
+        }
+
+        private void ShowDetail(List<string[]> info)
+        {
+            StringBuilder sb = new StringBuilder();
+            if (info != null)
+            {
+                foreach (string[] kv in info)
+                    sb.Append(kv[0]).Append(": ").Append(kv[1]).Append("\r\n");
+            }
+            _detail.Text = sb.ToString();
+            _detail.SelectionStart = 0;
+            _detail.SelectionLength = 0;
+        }
+
+        private void OnCopy(object sender, EventArgs e)
+        {
+            string text = _detail.Text;
+            if (string.IsNullOrEmpty(text)) return;
+            try { Clipboard.SetText(text); } catch { }
+        }
+    }
+}

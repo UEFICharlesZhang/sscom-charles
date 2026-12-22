@@ -14,6 +14,7 @@ Windows 串口 + SSH 二合一终端工具。
 - **日志**：勾选即记、保存目录可选、连接成功自动回写 ~/.ssh/config
 - **程序员计算器**：嵌在控制区和接收区之间的嵌入式面板（不弹窗），四进制 + 位运算 + 64 位位图
 - **NES 模拟器**：「工具 → Try it !」打开，嵌在控制区和接收区之间；内置演示 ROM + 可加载 `.nes`，带 APU 声音
+- **设备信息**：「工具 → 设备信息」打开，USB 拓扑（USBView 那一层）+ PCIe 设备列表，Windows / Linux 都有
 - 单文件 exe（SSH.NET 库嵌入资源），像素马里奥图标
 
 ## 编译
@@ -38,6 +39,9 @@ Linux 是 `CharlesToolBox`（Release 资产 `CharlesToolBox-<版本号>-linux-x8
 | `MainForm.cs` | 全部源码（MainForm 界面逻辑 + TermScreen 终端模型 + Program 入口） |
 | `ProgCalc.cs` | 程序员计算器（ProgCalc 内核 + CalcPanel 界面） |
 | `NesPanel.cs` | NES 模拟器区域（NesScreen / WaveOutPlayer / NesPanel，内嵌演示 ROM） |
+| `DevPanel.cs` | 设备信息面板（`DevNode` 树节点 + 序列化 + TreeView/详情 UI） |
+| `DevEnum.cs` | 设备枚举：SetupAPI 免管理员部分（USB 拓扑 / PCIe 链路）+ 驱动键映射 + 提权子进程入口 |
+| `UsbDeep.cs` | USB 深度扫描：hub / 主机控制器 IOCTL（拓扑、端口、速度、供电、描述符） |
 | `nescore/` | vendored 的 EmuNes NesCore 源码（MIT），已做 C# 5 兼容，附 `LICENSE` |
 | `build.bat` | 编译脚本 |
 | `Renci.SshNet.dll` | SSH.NET 2020.0.1（编译期引用，运行时从 exe 内嵌资源加载） |
@@ -68,6 +72,7 @@ gen_icon3.exe    rem 输出 app.ico
 | 终端 | 网格模型 + tkinter `Text` 标签着色（与 Windows 版算法一致） |
 | 图标 | 代码内生成像素马里奥 PNG（标准库 zlib，无外部图片文件） |
 | 字体 | 打包版内置 Noto Sans Mono CJK SC（OFL）；源码运行时从系统字体里按优先级挑 |
+| 设备信息 | 直接读 `/sys/bus/usb` 和 `/sys/bus/pci`（不需要 root，也不需要 `lsusb` / `lspci`） |
 
 ### 免安装单文件版（推荐）
 
@@ -314,6 +319,35 @@ SSH.NET 路径同样显式写 UTF-8 字节。串口仍是 GBK。
 - Linux 版的声音走系统自带的 `aplay` / `paplay` / `ffplay`，三个都没有时静音运行
 - Linux 版只实现了上面这 5 种 mapper，其它 mapper 的 ROM 会加载失败；
   Windows 版直接用 NesCore 自带的 mapper 表，覆盖面更广（未实测）
+
+### 设备信息（USB / PCIe）
+
+左侧「工具 → 设备信息」按钮打开，**嵌在控制区和接收区之间**（和计算器 / NES 同一个位置，可以同时开着），
+再点一次收起。面板有焦点时按键归面板，不会漏到终端。上面是树，下面是当前节点的详情，「复制」把详情放进剪贴板。
+
+**Windows** 分两级：
+
+| 按钮 | 权限 | 内容 |
+|------|------|------|
+| 刷新 | 免管理员 | SetupAPI 枚举 `USBROOT` / `USB` 两个枚举器，按父设备实例 ID 串成拓扑（根 hub → hub → 复合设备 → 接口）；PCIe 用 `PCI` 枚举器，读名称 / 厂商 / 服务 / 驱动 / 位置 / VEN:DEV，并从 `DEVPKEY_PciDevice_CurrentLinkSpeed` / `CurrentLinkWidth` / `MaxLinkSpeed` / `MaxLinkWidth` 拿链路状态（例如 NVMe 读到 `Gen4 x4`）。不读配置空间、不装驱动 |
+| 深度扫描 | 一般不需要 | 直接对主机控制器和每个 hub 下发 `usbioctl.h` 的 IOCTL（`GET_ROOT_HUB_NAME` / `GET_NODE_INFORMATION` / `GET_NODE_CONNECTION_INFORMATION_EX` + `_V2` / `GET_DESCRIPTOR_FROM_NODE_CONNECTION` / `GET_NODE_CONNECTION_NAME` / `GET_NODE_CONNECTION_DRIVERKEY_NAME` / `GET_HUB_CAPABILITIES_EX` / `GET_HUB_INFORMATION_EX` / `GET_PORT_CONNECTOR_PROPERTIES`），拿到 USBView 那一层的东西：每个端口的连接状态、协商速度、设备地址、是否 hub、供电方式、连接器（能不能认出 Type-C），以及设备 / 配置 / 接口 / 端点 / 字符串 / BOS 描述符 |
+
+关于权限：实测 Windows 11 上**普通用户就能完成深度扫描**（hub 和主机控制器的设备对象允许 `GENERIC_WRITE`）。
+只有真的被拒绝访问（`CreateFile` 返回 5）时，程序才会拉起一个提权子进程（`CharlesToolBox.exe --usb-deep-scan <输出文件>`）
+重跑一遍，结果靠文本序列化回传；UAC 弹窗上点取消就只提示、不扫。
+
+**Linux** 直接读 sysfs（`/sys/bus/usb`、`/sys/bus/pci`）：不需要 root，也不需要 `lsusb` / `lspci`；
+系统里装了 hwdata（`usb.ids` / `pci.ids`）时用来补厂商和设备名，没有就只显示 ID。
+Linux 版没有"深度扫描"按钮——sysfs 里已经是完整拓扑了。面板内容长度不固定，所以它不参与
+左侧功能区 / 计算器 / NES 那套"按内容收口"的高度计算，只跟随它们的高度。
+
+如实说明（避免看到奇怪的值以为程序错了）：
+
+- `V2 连接标志` 是驱动对**这条连接**的报告。实测一个纯 USB 2.0 的 hub（`bcdUSB 02.10`）也会被标成
+  "支持 SuperSpeed 或更高"，所以面板原样列出并附上原始十六进制值，不替驱动做判断；速度只按
+  "正在以 SuperSpeed / SuperSpeedPlus 运行"那两位**向上**修正。
+- BOS 里的 `bDevCapabilityType` 只解码查证过的取值（0x01 Wireless、0x02 USB 2.0 扩展、0x03 SuperSpeed USB、
+  0x04 Container ID、0x05 Platform、0x0A SuperSpeedPlus），其余一律标"未知能力"并保留原始字节。
 
 ### 复制 / 粘贴
 

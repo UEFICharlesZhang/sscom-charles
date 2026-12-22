@@ -1,3 +1,24 @@
+## 本次更新（v1.1.9）
+
+1. **新增「设备信息」面板**（Windows + Linux 都有）：左侧「工具 → 设备信息」打开，
+   **嵌在控制区和接收区之间**（和计算器 / NES 同一个位置，可以同时开着），再点一次收起；
+   面板有焦点时按键归面板，不会漏到终端。上面是树，下面是当前节点的详情，「复制」把详情放进剪贴板
+   - **Windows · 刷新（免管理员）**：SetupAPI 枚举 `USBROOT` / `USB`，按父设备实例 ID 串成
+     根 hub → hub → 复合设备 → 接口的拓扑；PCIe 用 `PCI` 枚举器，从
+     `DEVPKEY_PciDevice_CurrentLinkSpeed` / `CurrentLinkWidth` / `MaxLinkSpeed` / `MaxLinkWidth`
+     读链路状态（不读配置空间、不装驱动）
+   - **Windows · 深度扫描**：直接对主机控制器和每个 hub 下发 `usbioctl.h` 的 IOCTL，拿到 USBView 那一层的东西：
+     每个端口的连接状态、协商速度、设备地址、是否 hub、供电方式、连接器（能认出 Type-C），
+     以及设备 / 配置 / 接口 / 端点 / 字符串 / BOS 描述符。
+     **实测 Windows 11 上普通用户就能扫**，不用提权；只有真的被拒绝访问时才拉起提权子进程
+     （`--usb-deep-scan`）重跑，UAC 点取消就只提示
+   - **Linux**：直接读 `/sys/bus/usb` 和 `/sys/bus/pci`，不需要 root，也不需要 `lsusb` / `lspci`；
+     装了 hwdata（`usb.ids` / `pci.ids`）就用来补厂商和设备名
+2. **窗口标题版本号升到 v1.1.9**：`Charles 的串口调试小助手 v1.1.9` / `Charles Serial Tool v1.1.9`
+
+如实说明：面板里的 `V2 连接标志` 是驱动对这条连接的报告，实测纯 USB 2.0 设备也会被标成"支持 SuperSpeed"，
+所以原样列出并附原始十六进制值；BOS 的 `bDevCapabilityType` 只解码查证过的取值，其余标"未知能力"并保留原始字节。
+
 ## 本次更新（v1.1.8）
 
 1. **新增「Try it !」NES 模拟器**（Windows + Linux 都有）：左侧「工具 → Try it !」打开，

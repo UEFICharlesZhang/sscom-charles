@@ -54,7 +54,7 @@ except ImportError:
 
 # 标题里带版本号，方便同时开多个窗口时区分；发版时记得同步改这里。
 # 标题由窗口管理器绘制，必须保持纯 ASCII（缺中文字体的环境会显示成方块）
-APP_VERSION = "1.1.8"
+APP_VERSION = "1.1.9"
 APP_TITLE = "Charles Serial Tool v" + APP_VERSION
 
 # 弹窗标题同样由窗口管理器绘制（不共享本进程的 fontconfig），统一用纯 ASCII
@@ -1255,6 +1255,437 @@ class CalcFrame(tk.Frame):
             self._shift_var.set(c.shift_mode)
 
 
+
+
+# ==================================================================
+# 设备信息（USB / PCIe）：直接读 sysfs，不依赖 lsusb / lspci，也不需要 root
+# ==================================================================
+USB_CLASS_NAMES = {
+    0x00: "由接口决定", 0x01: "音频", 0x02: "通信设备 (CDC)", 0x03: "人机接口 (HID)",
+    0x05: "物理接口", 0x06: "图像", 0x07: "打印机", 0x08: "大容量存储",
+    0x09: "集线器", 0x0A: "CDC 数据", 0x0B: "智能卡", 0x0D: "内容安全",
+    0x0E: "视频", 0x0F: "个人医疗", 0x10: "音视频", 0x11: "Billboard",
+    0x12: "USB Type-C 桥", 0xDC: "诊断", 0xE0: "无线控制器",
+    0xEF: "杂项", 0xFE: "应用专用", 0xFF: "厂商自定义",
+}
+
+USB_SPEED_NAMES = {
+    "1.5": "低速 Low-Speed", "12": "全速 Full-Speed", "480": "高速 High-Speed",
+    "5000": "超速 SuperSpeed", "10000": "超速+ SuperSpeed+ 10G",
+    "20000": "超速+ SuperSpeed+ 20G",
+}
+
+# PCI 基础类（class >> 16）
+PCI_CLASS_NAMES = {
+    0x00: "未分类", 0x01: "大容量存储", 0x02: "网络", 0x03: "显示",
+    0x04: "多媒体", 0x05: "内存", 0x06: "桥", 0x07: "通信",
+    0x08: "通用系统外设", 0x09: "输入", 0x0A: "扩展坞", 0x0B: "处理器",
+    0x0C: "串行总线", 0x0D: "无线", 0x0E: "智能 I/O", 0x0F: "卫星通信",
+    0x10: "加密", 0x11: "信号处理", 0x12: "处理加速器", 0x13: "非必要仪器",
+    0x40: "协处理器", 0xFF: "未分配",
+}
+
+# 常见的 (基础类, 子类)
+PCI_SUBCLASS_NAMES = {
+    (0x01, 0x00): "SCSI 存储控制器", (0x01, 0x01): "IDE", (0x01, 0x04): "RAID",
+    (0x01, 0x06): "SATA", (0x01, 0x08): "NVMe", (0x01, 0x80): "其它存储",
+    (0x02, 0x00): "以太网", (0x02, 0x80): "其它网络",
+    (0x03, 0x00): "VGA", (0x03, 0x01): "XGA", (0x03, 0x02): "3D 控制器",
+    (0x03, 0x80): "其它显示",
+    (0x04, 0x00): "视频", (0x04, 0x01): "音频", (0x04, 0x03): "音频设备",
+    (0x06, 0x00): "主机桥", (0x06, 0x01): "ISA 桥", (0x06, 0x04): "PCI-to-PCI 桥",
+    (0x06, 0x80): "其它桥",
+    (0x08, 0x00): "中断控制器", (0x08, 0x01): "DMA 控制器", (0x08, 0x02): "定时器",
+    (0x08, 0x03): "RTC", (0x08, 0x05): "SD 主机控制器", (0x08, 0x80): "其它系统外设",
+    (0x0C, 0x00): "FireWire", (0x0C, 0x03): "USB 控制器", (0x0C, 0x05): "SMBus",
+    (0x0C, 0x07): "InfiniBand", (0x0C, 0x09): "CAN", (0x0C, 0x80): "其它串行总线",
+}
+
+_IDS_CACHE = {}
+
+# sysfs 根目录（单独提成常量，自检时可以指到一棵假树上）
+USB_SYSFS = "/sys/bus/usb/devices"
+PCI_SYSFS = "/sys/bus/pci/devices"
+
+# 可选的 usb.ids / pci.ids（hwdata）：有就显示厂商和设备名字，没有就只显示十六进制 ID
+USB_IDS_PATHS = ("/usr/share/hwdata/usb.ids", "/usr/share/misc/usb.ids",
+                 "/var/lib/usbutils/usb.ids", "/usr/share/usb.ids")
+PCI_IDS_PATHS = ("/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids",
+                 "/usr/share/pci.ids")
+
+
+def _sysfs_read(path, default=""):
+    try:
+        with open(path, "r", errors="replace") as fh:
+            return fh.read().strip()
+    except (IOError, OSError):
+        return default
+
+
+def _sysfs_link(path):
+    try:
+        return os.path.basename(os.readlink(path))
+    except (IOError, OSError):
+        return ""
+
+
+def _hex_or_none(text):
+    try:
+        return int(text, 16)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_hex4(text):
+    """像 8086 / 1d6b 这样的 4 位十六进制 ID（用来识别 ids 文件里的子系统行）"""
+    return len(text) == 4 and _hex_or_none(text) is not None
+
+
+def _load_id_table(kind):
+    """可选：读系统的 usb.ids / pci.ids（hwdata），没有就返回空表。
+
+    返回 (厂商表, 设备表)：厂商表 {vid: 名称}，设备表 {(vid, did): 名称}。
+    ids 文件是可选的增强信息，读不到就只显示十六进制 ID。
+    """
+    if kind in _IDS_CACHE:
+        return _IDS_CACHE[kind]
+    paths = USB_IDS_PATHS if kind == "usb" else PCI_IDS_PATHS
+    vendors, devices = {}, {}
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", errors="replace") as fh:
+                cur = None
+                for line in fh:
+                    if not line.strip() or line.lstrip().startswith("#"):
+                        continue
+                    lead = line[:len(line) - len(line.lstrip(" \t"))]
+                    if "\t" in lead:
+                        level = lead.count("\t")
+                    else:
+                        level = len(lead) // 4
+                    parts = line.split(None, 1)
+                    if len(parts) != 2:
+                        continue
+                    num = _hex_or_none(parts[0])
+                    if num is None:
+                        continue            # "C 01  ..." 这类类别行
+                    if level == 0:
+                        cur = num
+                        vendors[num] = parts[1].strip()
+                    elif level == 1 and cur is not None:
+                        # 子系统行是「厂商ID 设备ID 名称」，第二个字段也是 4 位十六进制，跳过
+                        fields = parts[1].split(None, 1)
+                        if len(fields) == 2 and _is_hex4(fields[0]):
+                            continue
+                        devices[(cur, num)] = parts[1].strip()
+        except (IOError, OSError):
+            pass
+        break
+    _IDS_CACHE[kind] = (vendors, devices)
+    return _IDS_CACHE[kind]
+
+
+class DevFrame(tk.Frame):
+    """USB / PCIe 设备信息面板。
+
+    全部信息来自 sysfs（/sys/bus/usb、/sys/bus/pci），不需要 lsusb / lspci，也不需要 root；
+    系统里装了 hwdata（usb.ids / pci.ids）就顺带显示厂商和设备名字。
+    """
+
+    def __init__(self, master, mono_family, ui_family):
+        super().__init__(master)
+        self.font_mono = tkfont.Font(family=mono_family, size=9)
+        self.font_ui = tkfont.Font(family=ui_family, size=9)
+        self._info = {}          # tree item -> [(键, 值), ...]
+
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 4))
+        ttk.Button(bar, text="刷新", command=self.refresh).pack(side="left")
+        ttk.Button(bar, text="复制", command=self._copy_detail).pack(side="left", padx=4)
+        self.lbl_sum = ttk.Label(bar, text="", font=self.font_ui)
+        self.lbl_sum.pack(side="left", padx=4)
+
+        body = ttk.Frame(self)
+        body.pack(fill="both", expand=True)
+        body.rowconfigure(0, weight=1)
+        body.rowconfigure(1, weight=1)
+        body.columnconfigure(0, weight=1)
+
+        self.tree = ttk.Treeview(body, show="tree", height=12)
+        self.tree.column("#0", width=330)
+        vsb = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+
+        self.detail = tk.Text(body, height=10, width=44, wrap="word", font=self.font_mono,
+                              state="disabled", padx=4, pady=2)
+        dvsb = ttk.Scrollbar(body, orient="vertical", command=self.detail.yview)
+        self.detail.configure(yscrollcommand=dvsb.set)
+        self.detail.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
+        dvsb.grid(row=1, column=1, sticky="ns", pady=(4, 0))
+
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.refresh()
+
+    # ---------------------------------------------------------- 刷新
+    def refresh(self):
+        keep = self.tree.selection()
+        keep = keep[0] if keep else None
+        for item in self.tree.get_children(""):
+            self.tree.delete(item)
+        self._info = {}
+
+        usb_root = self.tree.insert("", "end", text="USB", open=True)
+        n_usb = self._fill_usb(usb_root)
+        pci_root = self.tree.insert("", "end", text="PCI / PCIe", open=True)
+        n_pci = self._fill_pci(pci_root)
+        self.lbl_sum.configure(text="USB %d 个节点 / PCIe %d 个设备" % (n_usb, n_pci))
+
+        if keep and self.tree.exists(keep):
+            self.tree.selection_set(keep)
+            self.tree.see(keep)
+        else:
+            self._show_detail(None)
+
+    # ---------------------------------------------------------- USB
+    def _fill_usb(self, root):
+        base = USB_SYSFS
+        try:
+            names = os.listdir(base)
+        except OSError:
+            self.tree.insert(root, "end", text="（读不到 %s）" % base)
+            return 0
+
+        nodes = {}
+        for name in sorted(names):
+            if ":" in name:                 # 接口节点（1-2:1.0）并进设备详情里，不单独成行
+                continue
+            d = os.path.join(base, name)
+            if not os.path.isdir(d):
+                continue
+            nodes[name] = self._usb_info(name, d)
+        if not nodes:
+            self.tree.insert(root, "end", text="（没有 USB 设备）")
+            return 0
+
+        def parent_of(name):
+            try:
+                real = os.path.realpath(os.path.join(base, name))
+                return os.path.basename(os.path.dirname(real))
+            except OSError:
+                return ""
+
+        children = {}
+        roots = []
+        for name in sorted(nodes):
+            par = parent_of(name)
+            if par in nodes:
+                children.setdefault(par, []).append(name)
+            else:
+                roots.append((par, name))
+
+        # 根集线器按主机控制器分组：父目录名就是控制器（0000:00:14.0）
+        ctl = {}
+        work = []
+        for par, name in roots:
+            key = par or "?"
+            if key not in ctl:
+                ctl[key] = self.tree.insert(root, "end", text="主机控制器 " + key, open=True)
+                self._info[ctl[key]] = [("主机控制器", key)]
+            item = self.tree.insert(ctl[key], "end", text=self._usb_label(nodes[name]))
+            self._info[item] = nodes[name]
+            work.append((name, item))
+
+        while work:
+            name, item = work.pop(0)
+            for ch in children.get(name, []):
+                ci = self.tree.insert(item, "end", text=self._usb_label(nodes[ch]))
+                self._info[ci] = nodes[ch]
+                work.append((ch, ci))
+        return len(nodes)
+
+    def _usb_label(self, info):
+        d = dict(info)
+        head = d.get("VID:PID", "")
+        title = d.get("名称", "")
+        if not title or title == "(无)":
+            title = d.get("设备名(ids)", "") or d.get("设备类", "")
+        return ("%s  %s" % (head, title)).strip()
+
+    def _usb_info(self, name, d):
+        vid = _sysfs_read(d + "/idVendor")
+        pid = _sysfs_read(d + "/idProduct")
+        v, p = _hex_or_none(vid), _hex_or_none(pid)
+        vendors, devices = _load_id_table("usb")
+
+        cls = _sysfs_read(d + "/bDeviceClass")
+        cls_num = _hex_or_none(cls)
+        cls_name = USB_CLASS_NAMES.get(cls_num, "") if cls_num is not None else ""
+        speed = _sysfs_read(d + "/speed")
+        product = _sysfs_read(d + "/product")
+        manu = _sysfs_read(d + "/manufacturer")
+
+        info = [
+            ("节点", name),
+            ("名称", product or "(无)"),
+            ("厂商", manu or (vendors.get(v, "") if v is not None else "")),
+            ("VID:PID", ("%s:%s" % (vid, pid)) if vid and pid else ""),
+            ("设备名(ids)", devices.get((v, p), "") if v is not None and p is not None else ""),
+            ("bcdDevice", _sysfs_read(d + "/bcdDevice")),
+            ("USB 版本", _sysfs_read(d + "/version")),
+            ("速度", ("%s Mbps  %s" % (speed, USB_SPEED_NAMES.get(speed, ""))).strip()
+                     if speed else ""),
+            ("总线/设备号", "bus %s / dev %s" % (_sysfs_read(d + "/busnum"),
+                                                 _sysfs_read(d + "/devnum"))),
+            ("端口", "devpath %s / port %s" % (_sysfs_read(d + "/devpath"),
+                                               _sysfs_read(d + "/portnum"))),
+            ("设备类", ("0x%s %s" % (cls, cls_name)).strip() if cls else ""),
+            ("接口数", _sysfs_read(d + "/bNumInterfaces")),
+            ("下级端口", _sysfs_read(d + "/maxchild")),
+            ("序列号", _sysfs_read(d + "/serial")),
+            ("可移动", _sysfs_read(d + "/removable")),
+            ("供电", _sysfs_read(d + "/bMaxPower")),
+            ("驱动", _sysfs_link(d + "/driver")),
+            ("sysfs", os.path.realpath(d)),
+        ]
+
+        ifaces = []
+        try:
+            for sub in sorted(os.listdir(d)):
+                if ":" not in sub:
+                    continue
+                sd = os.path.join(d, sub)
+                icls = _hex_or_none(_sysfs_read(sd + "/bInterfaceClass"))
+                iname = USB_CLASS_NAMES.get(icls, "") if icls is not None else ""
+                desc = _sysfs_read(sd + "/interface")
+                drv = _sysfs_link(sd + "/driver")
+                ifaces.append("%s  %s%s" % (sub, desc or iname,
+                                            ("  [%s]" % drv) if drv else ""))
+        except OSError:
+            pass
+        for i, text in enumerate(ifaces):
+            info.append(("接口" if i == 0 else "", text))
+        return info
+
+    # ---------------------------------------------------------- PCI / PCIe
+    def _fill_pci(self, root):
+        base = PCI_SYSFS
+        try:
+            names = os.listdir(base)
+        except OSError:
+            self.tree.insert(root, "end", text="（读不到 %s）" % base)
+            return 0
+
+        def sort_key(n):
+            try:
+                dom, rest = n.split(":", 1)
+                bus, rest = rest.split(":", 1)
+                dev, fn = rest.split(".", 1)
+                return (int(dom, 16), int(bus, 16), int(dev, 16), int(fn, 16))
+            except ValueError:
+                return (0, 0, 0, 0)
+
+        count = 0
+        for name in sorted(names, key=sort_key):
+            d = os.path.join(base, name)
+            info = self._pci_info(name, d)
+            item = self.tree.insert(root, "end", text=self._pci_label(name, info))
+            self._info[item] = info
+            count += 1
+        if not count:
+            self.tree.insert(root, "end", text="（没有 PCI 设备）")
+        return count
+
+    def _pci_label(self, name, info):
+        d = dict(info)
+        title = d.get("设备名(ids)", "") or d.get("类别", "")
+        return ("%s  %s" % (name, title)).strip()
+
+    def _pci_info(self, name, d):
+        ven = _sysfs_read(d + "/vendor")
+        dev = _sysfs_read(d + "/device")
+        v, p = _hex_or_none(ven), _hex_or_none(dev)
+        vendors, devices = _load_id_table("pci")
+
+        cls = _sysfs_read(d + "/class")
+        cls_num = _hex_or_none(cls)
+        if cls_num is not None:
+            base_cls = (cls_num >> 16) & 0xFF
+            sub_cls = (cls_num >> 8) & 0xFF
+            cls_text = "0x%06X  %s / %s" % (
+                cls_num,
+                PCI_CLASS_NAMES.get(base_cls, "未知"),
+                PCI_SUBCLASS_NAMES.get((base_cls, sub_cls), "子类 0x%02X" % sub_cls))
+        else:
+            cls_text = ""
+
+        cur_s = _sysfs_read(d + "/current_link_speed")
+        cur_w = _sysfs_read(d + "/current_link_width")
+        max_s = _sysfs_read(d + "/max_link_speed")
+        max_w = _sysfs_read(d + "/max_link_width")
+        link = ""
+        if cur_s or max_s:
+            cur = ("%s x%s" % (cur_s, cur_w)).strip() if cur_s else "-"
+            mx = ("%s x%s" % (max_s, max_w)).strip() if max_s else "-"
+            link = "当前 %s / 最大 %s" % (cur, mx)
+
+        bars = []
+        for i, line in enumerate(_sysfs_read(d + "/resource").splitlines()):
+            parts = line.split()
+            if len(parts) >= 3 and parts[0].strip("0x") != "":
+                bars.append("BAR%d %s - %s  %s" % (i, parts[0], parts[1], parts[2]))
+
+        sven = _sysfs_read(d + "/subsystem_vendor")
+        sdev = _sysfs_read(d + "/subsystem_device")
+        sv, sd = _hex_or_none(sven), _hex_or_none(sdev)
+
+        info = [
+            ("设备", name),
+            ("厂商", vendors.get(v, "") if v is not None else ""),
+            ("设备名(ids)", devices.get((v, p), "") if v is not None and p is not None else ""),
+            ("VEN:DEV", ("%s:%s" % (ven, dev)).replace("0x", "") if ven and dev else ""),
+            ("类别", cls_text),
+            ("修订", _sysfs_read(d + "/revision")),
+            ("子系统", ("%s:%s  %s" % (sven.replace("0x", ""), sdev.replace("0x", ""),
+                                       vendors.get(sv, ""))).strip() if sven else ""),
+            ("驱动", _sysfs_link(d + "/driver")),
+            ("PCIe 链路", link),
+            ("中断", _sysfs_read(d + "/irq")),
+            ("NUMA", _sysfs_read(d + "/numa_node")),
+            ("物理插槽", _sysfs_read(d + "/label")),
+            ("sysfs", os.path.realpath(d)),
+        ]
+        for i, text in enumerate(bars):
+            info.append(("BAR" if i == 0 else "", text))
+        return info
+
+    # ---------------------------------------------------------- 详情
+    def _on_select(self, _event=None):
+        sel = self.tree.selection()
+        self._show_detail(sel[0] if sel else None)
+
+    def _show_detail(self, item):
+        lines = self._info.get(item, [])
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        for k, v in lines:
+            if not v:
+                continue
+            self.detail.insert("end", "%-12s %s\n" % (k, v))
+        self.detail.configure(state="disabled")
+
+    def _copy_detail(self):
+        text = self.detail.get("1.0", "end-1c")
+        if not text.strip():
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+        except tk.TclError:
+            pass
 
 
 # ==================================================================
@@ -4211,6 +4642,8 @@ class SerialTool(tk.Tk):
         self.calc_visible = False
         self.nes = None
         self.nes_visible = False
+        self.dev = None
+        self.dev_visible = False
 
         # ---- SSH ----
         self._ssh_hosts = []
@@ -4411,6 +4844,8 @@ class SerialTool(tk.Tk):
         self.btn_calc.pack(fill="x", pady=2)
         self.btn_nes = ttk.Button(gb_tool, text="Try it !", command=self._toggle_nes)
         self.btn_nes.pack(fill="x", pady=2)
+        self.btn_dev = ttk.Button(gb_tool, text="设备信息", command=self._toggle_dev)
+        self.btn_dev.pack(fill="x", pady=2)
 
         # 弹性空白：把下面两组推到底部（与 Windows 版布局一致）
         tk.Frame(left).pack(fill="both", expand=True)
@@ -4459,6 +4894,11 @@ class SerialTool(tk.Tk):
         self.nes_box = ttk.LabelFrame(main, text="NES 模拟器", padding=6)
         self.nes = NesPanel(self.nes_box, scale=2)
         self.nes.pack(fill="both", expand=True)
+
+        # ---------- 设备信息（USB / PCIe）：同样嵌在控制区和接收区之间，默认隐藏 ----------
+        self.dev_box = ttk.LabelFrame(main, text="设备信息", padding=6)
+        self.dev = DevFrame(self.dev_box, self.mono_family, self.ui_family)
+        self.dev.pack(fill="both", expand=True)
 
         # ---------- 右侧接收区 ----------
         right = ttk.LabelFrame(main, text="接收区", padding=6)
@@ -4513,6 +4953,8 @@ class SerialTool(tk.Tk):
     # 只有接收区跟着伸缩。不取接收区的高度：否则几块里面会留出大片空白
     def _freeze_columns(self):
         self.update_idletasks()
+        # 设备面板内容是变长的（树 + 详情），不参与「按内容收口」的高度计算，
+        # 否则它会把左侧功能区和计算器一起撑高；它只跟着别人的高度走
         h = max(self.left_frame.winfo_reqheight(),
                 self.calc_box.winfo_reqheight(),
                 self.nes_box.winfo_reqheight())
@@ -4520,12 +4962,15 @@ class SerialTool(tk.Tk):
         lw = self.left_frame.winfo_reqwidth()
         cw = self.calc_box.winfo_reqwidth()
         nw = self.nes_box.winfo_reqwidth()
+        dw = self.dev_box.winfo_reqwidth()
         self.left_frame.pack_propagate(False)
         self.left_frame.configure(width=lw, height=h)
         self.calc_box.pack_propagate(False)
         self.calc_box.configure(width=cw, height=h)
         self.nes_box.pack_propagate(False)
         self.nes_box.configure(width=nw, height=h)
+        self.dev_box.pack_propagate(False)
+        self.dev_box.configure(width=dw, height=h)
         self.update_idletasks()
 
     # 计算器嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
@@ -4546,16 +4991,29 @@ class SerialTool(tk.Tk):
             self.nes.stop()
             self.txt.focus_set()
 
-    # 按「功能区 / 计算器 / NES / 接收区」的顺序重新排位，再按内容调整窗口大小
+    # 设备信息（USB / PCIe）：同样嵌在控制区右边
+    def _toggle_dev(self):
+        self.dev_visible = not self.dev_visible
+        self.btn_dev.configure(text="隐藏设备" if self.dev_visible else "设备信息")
+        if self.dev_visible:
+            self.dev.refresh()
+        self._layout_side_panels()
+        (self.dev.tree if self.dev_visible else self.txt).focus_set()
+
+    # 按「功能区 / 计算器 / NES / 设备 / 接收区」的顺序重新排位，再按内容调整窗口大小
     def _layout_side_panels(self):
         self.calc_box.pack_forget()
         self.nes_box.pack_forget()
+        self.dev_box.pack_forget()
         # 高度已固定、只钉在上边缘：外框上下边缘和左侧功能区对齐
         if self.calc_visible:
             self.calc_box.pack(side="left", padx=(0, 8), anchor="n",
                                before=self.right_frame)
         if self.nes_visible:
             self.nes_box.pack(side="left", padx=(0, 8), anchor="n",
+                              before=self.right_frame)
+        if self.dev_visible:
+            self.dev_box.pack(side="left", padx=(0, 8), anchor="n",
                               before=self.right_frame)
         self.update_idletasks()
         w = self.winfo_reqwidth()

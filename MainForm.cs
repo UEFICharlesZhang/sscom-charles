@@ -12,7 +12,7 @@ namespace SerialAssist
     public class MainForm : Form
     {
         // 标题里带版本号，方便同时开多个窗口时区分；发版时记得同步改这里
-        public const string APP_VERSION = "1.1.8";
+        public const string APP_VERSION = "1.1.9";
 
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
@@ -81,6 +81,12 @@ namespace SerialAssist
         private GroupBox _nesBox;
         private NesPanel _nes;
         private Button btnNes;
+
+        // 设备信息（USB / PCIe）：同样嵌在控制区和接收区之间，默认隐藏
+        private GroupBox _devBox;
+        private DevPanel _dev;
+        private Button btnDev;
+        private const int DevPanelW = 366;   // 分组框宽：内部面板左右各留 4 px
 
         private Stopwatch _stopwatch = new Stopwatch();
         private StreamWriter _logWriter;
@@ -253,8 +259,11 @@ namespace SerialAssist
             y += 34;
             btnNes = new Button { Text = "Try it !", Location = new Point(lx, y), Width = 214, Height = 28 };
             btnNes.Click += OnToggleNes;
+            y += 34;
+            btnDev = new Button { Text = "设备信息", Location = new Point(lx, y), Width = 214, Height = 28 };
+            btnDev.Click += OnToggleDev;
             gbTool.Height = y + 38;
-            gbTool.Controls.AddRange(new Control[] { btnCalc, btnNes });
+            gbTool.Controls.AddRange(new Control[] { btnCalc, btnNes, btnDev });
             gy = gbTool.Bottom + 6;
 
             // ===== group 2: display options =====
@@ -371,7 +380,19 @@ namespace SerialAssist
             _nes = new NesPanel(nesScale) { Dock = DockStyle.Fill };
             _nesBox.Controls.Add(_nes);
 
-            Controls.AddRange(new Control[] { pnlLeft, _calcBox, _nesBox, _grpRx, strip });
+            // ---- 设备信息（USB / PCIe）：同样嵌在控制区和接收区之间，默认隐藏 ----
+            _devBox = new GroupBox
+            {
+                Text = "设备信息",
+                Location = new Point(266, 8),
+                Size = new Size(DevPanelW, pnlLeft.Height),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                Visible = false
+            };
+            _dev = new DevPanel { Dock = DockStyle.Fill };
+            _devBox.Controls.Add(_dev);
+
+            Controls.AddRange(new Control[] { pnlLeft, _calcBox, _nesBox, _devBox, _grpRx, strip });
         }
 
         // 计算器 / NES 嵌在控制区右边：显示时窗口加宽，接收区整体右移，终端列数不变
@@ -392,7 +413,16 @@ namespace SerialAssist
             if (show) _nes.Start(); else _nes.Stop();
         }
 
-        // 按「功能区 / 计算器 / NES / 接收区」的顺序重新排位并调整窗口宽度。
+        private void OnToggleDev(object sender, EventArgs e)
+        {
+            bool show = !_devBox.Visible;
+            _devBox.Visible = show;
+            btnDev.Text = show ? "隐藏设备" : "设备信息";
+            LayoutSidePanels();
+            if (show) _dev.Reload();
+        }
+
+        // 按「功能区 / 计算器 / NES / 设备 / 接收区」的顺序重新排位并调整窗口宽度。
         // 接收区宽度必须保持不变（终端固定 80 列），而且它是 Left|Right 锚定的，
         // 窗口一变宽就会被一起拉宽，所以改完窗口要把宽度改回去。
         private void LayoutSidePanels()
@@ -401,6 +431,7 @@ namespace SerialAssist
             int x = 266;
             if (_calcBox.Visible) { _calcBox.Left = x; x += CalcPanelW + 8; }
             if (_nesBox.Visible) { _nesBox.Left = x; x += _nesBox.Width + 8; }
+            if (_devBox.Visible) { _devBox.Left = x; x += DevPanelW + 8; }
 
             ClientSize = new Size(x + rxWidth + 8, ClientSize.Height);
             _grpRx.Width = rxWidth;
@@ -418,6 +449,11 @@ namespace SerialAssist
         private bool CalcHasFocus()
         {
             return _calcBox != null && _calcBox.Visible && _calc.ContainsFocus;
+        }
+
+        private bool DevHasFocus()
+        {
+            return _devBox != null && _devBox.Visible && _dev.ContainsFocus;
         }
 
         private void LoadPorts()
@@ -1235,6 +1271,8 @@ namespace SerialAssist
                 e.Handled = true;
                 return;
             }
+            // 设备面板有焦点时按键归面板（树的首字母定位等），不发到终端
+            if (DevHasFocus()) return;
             if (!TerminalKeyActive()) return;
             e.Handled = true;
             char c = e.KeyChar;
@@ -1267,6 +1305,12 @@ namespace SerialAssist
                 // Ctrl+C / Ctrl+V 归计算器（复制当前显示 / 按当前进制粘贴）
                 if (keyData == (Keys.Control | Keys.C)) { _calc.CopyCurrent(); return true; }
                 if (keyData == (Keys.Control | Keys.V)) { _calc.PasteCurrent(); return true; }
+                return base.ProcessCmdKey(ref msg, keyData);
+            }
+
+            // 设备面板有焦点时 Tab 之类正常切换焦点，不发给终端
+            if (DevHasFocus())
+            {
                 return base.ProcessCmdKey(ref msg, keyData);
             }
 
@@ -1311,6 +1355,7 @@ namespace SerialAssist
                 }
                 return;
             }
+            if (DevHasFocus()) return;
             if (!TerminalKeyActive()) return;
 
             if (e.KeyCode == Keys.Back)
@@ -1614,8 +1659,15 @@ namespace SerialAssist
     public static class Program
     {
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
+            // 提权的子进程：跑 hub IOCTL 的 USB 深度扫描，把结果写成文本后直接退出，不开窗口
+            if (args != null && args.Length >= 2 && args[0] == "--usb-deep-scan")
+            {
+                try { DevEnum.RunDeepScan(args[1]); } catch { }
+                return;
+            }
+
             // load embedded assemblies (Renci.SshNet.dll) from resources
             AppDomain.CurrentDomain.AssemblyResolve += (s, e) =>
             {

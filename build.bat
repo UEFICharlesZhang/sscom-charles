@@ -22,7 +22,7 @@ for /r "%~dp0nescore" %%f in (*.cs) do echo "%%f">>"%RSP%"
     /r:Renci.SshNet.dll ^
     /resource:Renci.SshNet.dll,SerialAssist.Renci.SshNet.dll ^
     /resource:app.ico,SerialAssist.app.ico ^
-    @"%RSP%" MainForm.cs ProgCalc.cs NesPanel.cs
+    @"%RSP%" MainForm.cs ProgCalc.cs NesPanel.cs DevPanel.cs DevEnum.cs UsbDeep.cs
 
 if %errorlevel%==0 (
     echo BUILD OK: CharlesToolBox.exe
