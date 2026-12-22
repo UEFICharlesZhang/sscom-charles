@@ -157,16 +157,20 @@ namespace SerialAssist
             int rxW = 80 * charW + 24;
             int rxH = 50 * lineH + 24;
             int maxClientH = Screen.PrimaryScreen.WorkingArea.Height - 60;
-            if (rxH + 156 > maxClientH) rxH = Math.Max(200, maxClientH - 156);
+            if (rxH + 156 + 24 > maxClientH) rxH = Math.Max(200, maxClientH - 156 - 24);
             int grpRxH = rxH + 32;
-            ClientSize = new Size(266 + rxW + 20 + 8, 8 + grpRxH + 30);
+
+            // 左侧功能区五个组的固定高度加起来比接收区高一点（数据管理会被显示选项压住 6px，
+            // 标题被盖掉），所以整体再给一点竖向余量
+            const int leftPad = 24;
+            ClientSize = new Size(266 + rxW + 20 + 8, 8 + grpRxH + 30 + leftPad);
             MinimumSize = new Size(600, 500);
 
             // ---- left control panel: 4 functional groups ----
             Panel pnlLeft = new Panel
             {
                 Location = new Point(8, 8),
-                Size = new Size(250, grpRxH - 8),
+                Size = new Size(250, grpRxH - 8 + leftPad),
                 BorderStyle = BorderStyle.FixedSingle,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left,
                 AutoScroll = true
@@ -329,7 +333,9 @@ namespace SerialAssist
             {
                 Text = "接收区",
                 Location = new Point(266, 8),
-                Size = new Size(rxW + 20, grpRxH),
+                // 高度和左侧功能区一致（上下边缘都对齐）；终端区本身仍是 80 列 × 50 行，
+                // 多出来的那一点高度留在分组框里，不去动 txtReceive（它决定终端行列数）
+                Size = new Size(rxW + 20, pnlLeft.Height),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right
             };
             txtReceive = new RichTextBox
