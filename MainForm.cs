@@ -128,6 +128,9 @@ namespace SerialAssist
             BuildUi();
             LoadPorts();
             LoadSshHosts();
+
+            // 记录日志默认打开（放在 LoadPorts 之后，日志文件名里才带得上真实的串口号）
+            chkLog.Checked = true;
             _port.DataReceived += OnDataReceived;
             _port.ErrorReceived += OnErrorReceived;
             _port.PinChanged += OnPinChanged;

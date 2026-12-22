@@ -5022,6 +5022,10 @@ class SerialTool(tk.Tk):
         self.minsize(600, self.winfo_reqheight())
         self.geometry("%dx%d" % (self.winfo_reqwidth(), self.winfo_reqheight()))
 
+        # 记录日志默认打开
+        self.chk_log.set(True)
+        self._on_log_changed()
+
     # 左侧功能区、计算器外框、NES 外框：高度固定成「各自内容所需的高度」
     # （三者取同一个值，上下边缘对齐），只钉在上边缘 —— 窗口拉高拉矮都不会再跟着变，
     # 只有接收区跟着伸缩。不取接收区的高度：否则几块里面会留出大片空白
