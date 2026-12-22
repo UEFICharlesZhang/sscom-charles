@@ -1404,6 +1404,8 @@ class DevFrame(tk.Frame):
         self._pci_root = None
         self._detail_lines = 1     # 详情当前有多少行
         self._detail_h = 0         # 上一次设给详情框的行数（避免 Configure 里来回改）
+        self._n_usb = 0
+        self._n_pci = 0
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 4))
@@ -1455,6 +1457,9 @@ class DevFrame(tk.Frame):
 
     def _apply_mode(self):
         usb = self._mode == "usb"
+        # 汇总只显示当前模式那一类的数量
+        self.lbl_sum.configure(text=("USB %d 个节点" % self._n_usb) if usb
+                               else ("PCIe %d 个设备" % self._n_pci))
         mine, other = (self._usb_root, self._pci_root) if usb else (self._pci_root, self._usb_root)
         tops = self.tree.get_children("")
         if other and self.tree.exists(other) and other in tops:
@@ -1481,10 +1486,9 @@ class DevFrame(tk.Frame):
         self._info = {}
 
         self._usb_root = self.tree.insert("", "end", text="USB", open=True)
-        n_usb = self._fill_usb(self._usb_root)
+        self._n_usb = self._fill_usb(self._usb_root)
         self._pci_root = self.tree.insert("", "end", text="PCI / PCIe", open=True)
-        n_pci = self._fill_pci(self._pci_root)
-        self.lbl_sum.configure(text="USB %d 个节点 / PCIe %d 个设备" % (n_usb, n_pci))
+        self._n_pci = self._fill_pci(self._pci_root)
 
         self._apply_mode()
 

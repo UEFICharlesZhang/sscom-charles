@@ -266,7 +266,6 @@ namespace SerialAssist
             btnDevUsb.Click += OnToggleDev;
             btnDevPci = new Button { Text = "PCIe 设备信息", Location = new Point(lx + 110, y), Width = 104, Height = 28, UseVisualStyleBackColor = false };
             btnDevPci.Click += OnToggleDev;
-            y += 34;
             gbTool.Height = y + 38;
             gbTool.Controls.AddRange(new Control[] { btnCalc, btnNes, btnDevUsb, btnDevPci });
             gy = gbTool.Bottom + 6;

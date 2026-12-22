@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
@@ -106,9 +107,15 @@ namespace SerialAssist
         private int _detailLines = 1;                    // 详情当前有多少行（决定详情框高度）
         private List<DevNode> _all = new List<DevNode>();
         private int _mode;                              // 0 = USB，1 = PCIe
+        private bool _deep;                             // 当前数据来自深度扫描
 
         // 树至少留这么高，详情再长也不能把树挤没
-        private const int TreeMinH = 60;
+        private const int TreeMinH = 90;
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        private const int EM_LINESCROLL = 0xB6;
+        private const int EM_GETFIRSTVISIBLELINE = 0xCE;
 
         // 0 = USB 设备信息，1 = PCIe 设备信息（由主窗口那两个按钮切）
         public int Mode
@@ -178,6 +185,7 @@ namespace SerialAssist
         private void ApplyMode()
         {
             bool pci = _mode == 1;
+            UpdateStatus();
 
             _tree.BeginUpdate();
             try
@@ -215,6 +223,8 @@ namespace SerialAssist
             int pad = 4;
             int top = 32;
             int avail = Math.Max(120, ClientSize.Height - top - pad * 3);
+            int w = Math.Max(60, ClientSize.Width - pad * 2);
+            int hbar = SystemInformation.HorizontalScrollBarHeight;
 
             // 行高要在挂到窗体之后量：构造时面板还没有父容器，_detail.Font 还是默认字体，
             // 量出来的行高会偏小（14px 而不是实际的 16px）。
@@ -226,19 +236,88 @@ namespace SerialAssist
             catch { }
             if (_detailLineH < 8) _detailLineH = 16;
 
-            // 详情高度贴合内容：正好放下当前这么多行（+ 横向滚动条占的那一条），不折行也不留空白行。
-            // 内容太长时给树留够最小高度，详情自己出滚动条。
-            int hbar = SystemInformation.HorizontalScrollBarHeight;
-            int detailH = _detailLines * _detailLineH + 8 + hbar;
-            int maxDetail = Math.Max(_detailLineH + 8 + hbar, avail - TreeMinH);
-            if (detailH > maxDetail) detailH = maxDetail;
-            if (detailH < 24 + hbar) detailH = 24 + hbar;
+            // 先把宽度定下来（宽度会影响横向滚动条 / 可视行数）
+            _detail.Width = w;
+
+            // 详情高度贴合内容：二分出「刚好能完整显示全部行」的最小高度，不折行、不留空白行。
+            // 注意不能直接用 Font.GetHeight 乘行数——TextBox 里实际行高比它大，
+            // 算出来的框会矮一截，底部几行被切掉、还多出一条纵向滚动条。
+            int minDetail = _detailLineH + 8 + hbar;
+            int maxDetail = Math.Max(minDetail, avail - TreeMinH);
+            bool allFit;
+            int detailH = FitDetailHeight(minDetail, maxDetail, out allFit);
+
+            // 内容放得下时按需去掉滚动条：长行需要横向滚动条；连长行都没有就一条滚动条都不要。
+            // （ScrollBars.Both 会把两条都画出来，内容明明放得下也挂一条纵向的，很碍眼。）
+            if (!allFit)
+            {
+                _detail.ScrollBars = ScrollBars.Both;
+            }
+            else if (LongestLineWidth() <= w - 20)
+            {
+                _detail.ScrollBars = ScrollBars.None;
+                detailH = Math.Max(_detailLineH + 8, detailH - hbar);
+            }
+            else
+            {
+                _detail.ScrollBars = ScrollBars.Horizontal;
+            }
 
             int treeH = Math.Max(TreeMinH, avail - detailH);
-            int w = Math.Max(60, ClientSize.Width - pad * 2);
             _tree.SetBounds(pad, top, w, treeH);
             _detail.SetBounds(pad, top + treeH + pad, w, detailH);
             _lblStatus.Width = Math.Max(40, ClientSize.Width - 218 - pad);
+        }
+
+        private int LongestLineWidth()
+        {
+            int max = 0;
+            foreach (string l in _detail.Lines)
+            {
+                int lw = TextRenderer.MeasureText(l, _detail.Font, new Size(0, 0), TextFormatFlags.NoPadding).Width;
+                if (lw > max) max = lw;
+            }
+            return max;
+        }
+
+        // 在 [minDetail, maxDetail] 里找能让全部行完整显示的最小高度；放不下就返回 maxDetail。
+        private int FitDetailHeight(int minDetail, int maxDetail, out bool allFit)
+        {
+            allFit = false;
+            if (!_detail.IsHandleCreated || _detail.Lines.Length == 0)
+            {
+                int hbar = SystemInformation.HorizontalScrollBarHeight;
+                allFit = true;
+                return Math.Min(maxDetail, Math.Max(minDetail, _detailLines * _detailLineH + 8 + hbar));
+            }
+
+            // 量的时候必须两条滚动条都在，否则放不下时滚不动、量出来会误判成「放得下」
+            _detail.ScrollBars = ScrollBars.Both;
+            _detail.Height = maxDetail;
+            if (VisibleLines() < _detail.Lines.Length) return maxDetail;   // 真的放不下，靠滚动条
+
+            allFit = true;
+            int lo = minDetail, hi = maxDetail;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                _detail.Height = mid;
+                if (VisibleLines() >= _detail.Lines.Length) hi = mid; else lo = mid + 1;
+            }
+            return lo;
+        }
+
+        // 当前高度下能完整显示多少行：先滚到顶，再尽量往下滚，看首行停在哪。
+        private int VisibleLines()
+        {
+            int total = _detail.Lines.Length;
+            if (total == 0) return int.MaxValue;
+            IntPtr h = _detail.Handle;
+            SendMessage(h, EM_LINESCROLL, IntPtr.Zero, (IntPtr)(-100000));
+            SendMessage(h, EM_LINESCROLL, IntPtr.Zero, (IntPtr)(total + 16));
+            int first = (int)SendMessage(h, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
+            SendMessage(h, EM_LINESCROLL, IntPtr.Zero, (IntPtr)(-100000));   // 量完滚回顶部
+            return total - first;
         }
 
         public void Reload() { OnRefresh(this, EventArgs.Empty); }
@@ -361,8 +440,31 @@ namespace SerialAssist
         private void Fill(List<DevNode> roots, string status)
         {
             _all = roots ?? new List<DevNode>();
-            _lblStatus.Text = status ?? "";
+            _deep = status != null && status.Contains("深度");
             ApplyMode();
+        }
+
+        // 汇总只显示当前模式那一类的数量（USB 页只说 USB，PCIe 页只说 PCIe）
+        private void UpdateStatus()
+        {
+            bool pci = _mode == 1;
+            int n = 0;
+            foreach (DevNode r in _all)
+                if (IsPci(r) == pci) n += CountDevices(r);
+            string s = pci ? ("PCIe " + n + " 个设备") : ("USB " + n + " 个节点");
+            _lblStatus.Text = _deep ? ("深度 · " + s) : s;
+        }
+
+        // 统计根节点下面所有真实设备（占位节点「（没有 USB 设备）」之类不算）
+        private static int CountDevices(DevNode n)
+        {
+            int c = 0;
+            foreach (DevNode ch in n.Children)
+            {
+                if (ch.Text.StartsWith("（")) continue;
+                c += 1 + CountDevices(ch);
+            }
+            return c;
         }
 
         private static TreeNode MakeNode(DevNode n)
