@@ -5835,7 +5835,7 @@ class SerialTool(tk.Tk):
                     self._send_text(clip)
                     self._bump_tx(len(clip))
                 return "break"
-            if letter == "a" and not active:
+            if letter == "a":                       # Ctrl+A：全选（连接时也是；不再发 ^A）
                 self._select_all()
                 return "break"
             if active:                               # 其余 Ctrl+字母 -> 控制字符

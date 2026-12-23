@@ -1387,6 +1387,19 @@ namespace SerialAssist
                 return;
             }
             if (DevHasFocus()) return;
+
+            // Ctrl+A：接收区全选。连接 / 未连接都要能用，所以放在 TerminalKeyActive() 之前。
+            // 只在焦点在接收区时接管，焦点在左侧输入框（端口、日志路径…）时保留它们自己的全选。
+            // 副作用：^A 不再发给设备（按需求「不提供发 ^A」）。
+            // SuppressKeyPress 顺带挡掉 KeyPress 里的 0x01，不会再发到串口。
+            if (e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.A && txtReceive.ContainsFocus)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                txtReceive.SelectAll();
+                return;
+            }
+
             if (!TerminalKeyActive()) return;
 
             if (e.KeyCode == Keys.Back)
