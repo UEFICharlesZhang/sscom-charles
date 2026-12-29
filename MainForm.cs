@@ -92,7 +92,6 @@ namespace SerialAssist
 
         private Stopwatch _stopwatch = new Stopwatch();
         private StreamWriter _logWriter;
-        private Decoder _decoder;
 
         private bool _termEsc = false;
         private bool _termOsc = false;
@@ -531,8 +530,9 @@ namespace SerialAssist
                     case 3: _port.Handshake = Handshake.RequestToSendXOnXOff; break;
                     default: _port.Handshake = Handshake.None; break;
                 }
-                _port.Encoding = Encoding.GetEncoding("GB2312");
-                _decoder = _port.Encoding.GetDecoder();
+                // 收发都按 UTF-8：现在的 Linux 控制台 / 多数模块都是 UTF-8。
+                // （以前是 GB2312，会把 UTF-8 的「…」解成「鈥?」，还会把 ESC 吞掉，详见 Decode）
+                _port.Encoding = Encoding.UTF8;
                 _port.ReadBufferSize = 4096;
                 _port.WriteBufferSize = 4096;
                 _port.ReadTimeout = 500;
@@ -543,6 +543,7 @@ namespace SerialAssist
 
                 _stopwatch.Restart();
                 _tsPending = true;
+                _rxTail = new byte[0];
                 _termEsc = false;
                 _termOsc = false;
                 _oscStPending = false;
@@ -623,7 +624,7 @@ namespace SerialAssist
                         client = new Renci.SshNet.SshClient(
                             new Renci.SshNet.PasswordConnectionInfo(host, portNum, user, pass));
                         _sshClient = client;
-                        _decoder = Encoding.UTF8.GetDecoder();
+                        _rxTail = new byte[0];
                         _termScreen.Clear();
                         _termEsc = false; _termOsc = false; _oscStPending = false; _termSeq = null; _termDirty = true;
                         client.Connect();
@@ -690,7 +691,7 @@ namespace SerialAssist
                 };
                 _sshProc.Start();
                 _sshIn = _sshProc.StandardInput.BaseStream;
-                _decoder = Encoding.UTF8.GetDecoder();
+                _rxTail = new byte[0];
                 _termScreen.Clear();
                 _termEsc = false; _termOsc = false; _oscStPending = false; _termSeq = null; _termDirty = true;
                 ReadSshStream(_sshProc.StandardOutput.BaseStream);
@@ -1506,10 +1507,59 @@ namespace SerialAssist
 
         private string Decode(byte[] buf, int length)
         {
-            if (_decoder == null) _decoder = _port.Encoding.GetDecoder();
-            char[] chars = new char[_decoder.GetCharCount(buf, 0, length)];
-            int n = _decoder.GetChars(buf, 0, length, chars, 0);
-            return new string(chars, 0, n);
+            byte[] data = new byte[_rxTail.Length + length];
+            Buffer.BlockCopy(_rxTail, 0, data, 0, _rxTail.Length);
+            Buffer.BlockCopy(buf, 0, data, _rxTail.Length, length);
+            _rxTail = new byte[0];
+
+            StringBuilder sb = new StringBuilder(data.Length);
+            int runStart = 0;
+            for (int i = 0; i < data.Length; i++)
+            {
+                byte b = data[i];
+                if (b < 0x20 || b == 0x7F)
+                {
+                    // C0 控制字符（含 ESC）自己成一段，绝不喂给多字节解码器
+                    AppendRun(sb, data, runStart, i - runStart, false);
+                    sb.Append((char)b);
+                    runStart = i + 1;
+                }
+            }
+            AppendRun(sb, data, runStart, data.Length - runStart, true);
+            return sb.ToString();
+        }
+
+        // 上一个 chunk 末尾没写完的 UTF-8 序列（最多 3 字节），留到下一批接着解
+        private byte[] _rxTail = new byte[0];
+
+        private void AppendRun(StringBuilder sb, byte[] data, int off, int len, bool allowTail)
+        {
+            if (len <= 0) return;
+            // 只有整段最后才可能留残缺序列；中间被控制字符打断的残缺序列只能当替换字符
+            int tail = allowTail ? IncompleteUtf8Tail(data, off, len) : 0;
+            int use = len - tail;
+            if (use > 0) sb.Append(Encoding.UTF8.GetString(data, off, use));
+            if (tail > 0)
+            {
+                byte[] t = new byte[tail];
+                Buffer.BlockCopy(data, off + use, t, 0, tail);
+                _rxTail = t;
+            }
+        }
+
+        // 末尾是不是「还没写完的 UTF-8 序列」；是就返回它的字节数（1..3），否则 0
+        private static int IncompleteUtf8Tail(byte[] d, int off, int len)
+        {
+            for (int back = 1; back <= 3 && back <= len; back++)
+            {
+                byte b = d[off + len - back];
+                if ((b & 0xC0) == 0x80) continue;   // 续字节，再往前找序列起点
+                if (b < 0x80) return 0;             // ASCII，不可能残缺
+                int need = (b & 0xE0) == 0xC0 ? 2 : (b & 0xF0) == 0xE0 ? 3 : (b & 0xF8) == 0xF0 ? 4 : 0;
+                if (need == 0) return 0;            // 非法首字节，交给替换字符
+                return need > back ? back : 0;      // 序列没写完
+            }
+            return 0;
         }
 
         private void WriteLog(string text)

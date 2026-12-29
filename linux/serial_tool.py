@@ -1317,6 +1317,9 @@ PCI_SYSFS = "/sys/bus/pci/devices"
 # PCI 地址形如 0000:00:1c.0
 _PCI_ADDR_RE = re.compile(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$")
 
+# C0 控制字符 + DEL：解码时要按它们切段，不能喂给多字节解码器
+_CTRL_BYTES_RE = re.compile(rb"[\x00-\x1f\x7f]")
+
 # 可选的 usb.ids / pci.ids（hwdata）：有就显示厂商和设备名字，没有就只显示十六进制 ID
 USB_IDS_PATHS = ("/usr/share/hwdata/usb.ids", "/usr/share/misc/usb.ids",
                  "/var/lib/usbutils/usb.ids", "/usr/share/usb.ids")
@@ -5318,7 +5321,9 @@ class SerialTool(tk.Tk):
             return
 
         self.port_fd = fd
-        self.decoder = codecs.getincrementaldecoder("gbk")(errors="replace")
+        # 收发都按 UTF-8：现在的 Linux 控制台 / 多数模块都是 UTF-8。
+        # （以前是 gbk，会把 UTF-8 的「…」解成「鈥?」）
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._t0 = time.perf_counter()
         self._reset_terminal_state()
         self._apply_modem()
@@ -5516,7 +5521,7 @@ class SerialTool(tk.Tk):
     def _send_text(self, s):
         if self.port_fd is not None:
             try:
-                os.write(self.port_fd, s.encode("gbk", "replace"))
+                os.write(self.port_fd, s.encode("utf-8", "replace"))
             except OSError:
                 pass
             return
@@ -5577,8 +5582,21 @@ class SerialTool(tk.Tk):
 
     def _decode(self, data):
         if self.decoder is None:
-            self.decoder = codecs.getincrementaldecoder("gbk")(errors="replace")
-        return self.decoder.decode(data)
+            self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        # C0 控制字符（含 ESC）绝不能喂给多字节解码器：孤立的首字节会把紧跟的 ESC
+        # 当尾字节吞掉，ANSI 的 ESC[0m 就只剩 "[0m" 露在屏幕上。所以按控制字符切段，
+        # 段内才解码；碰到控制字符前先把解码器里悬着的半个序列冲掉。
+        out = []
+        pos = 0
+        for m in _CTRL_BYTES_RE.finditer(data):
+            if m.start() > pos:
+                out.append(self.decoder.decode(data[pos:m.start()]))
+            out.append(self.decoder.decode(b"", final=True))
+            out.append(chr(data[m.start()]))
+            pos = m.end()
+        if pos < len(data):
+            out.append(self.decoder.decode(data[pos:]))
+        return "".join(out)
 
     def _append_receive(self, data):
         if self.chk_hex.get():
