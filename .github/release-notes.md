@@ -1,3 +1,31 @@
+## 本次更新（v1.1.10）
+
+1. **PCIe 详情补齐属性**（Windows + Linux 都有，仍然免管理员、不读原始配置空间）：
+   - Windows 把 `pciprop.h` 里剩下的 `DEVPKEY_PciDevice_*`（pid 1–8、13–35）全读出来，
+     值一律给头文件里的原始宏名 + 原始数值，不翻译：设备类型、当前速度/模式、class code
+     （BaseClass / SubClass / ProgIf）、当前/最大 TLP 负载、最大读请求大小、Express 规范版本、
+     中断支持位掩码、MSI 消息数上限、BAR 类型计数（四个 `DevProp_PciDevice_*BarCount` 宏）、
+     AER 能力 / 固件优先错误处理 / 不可纠正错误掩码与严重性 / 可纠正错误掩码 / ECRC /
+     错误上报 / 根端口错误上报、S0 唤醒、SR-IOV、标签 ID 与字符串、ACS 支持 / 上游兼容性 /
+     能力寄存器、ARI、ATS、需要保留内存区、原子操作
+   - 属性类型认不出来时只给原始字节 + `type 0x..`，不猜语义；
+     `CurrentSpeedAndMode` 按头文件只对传统 PCI / PCI-X 有效，PCIe 设备上不给误导性的速度名
+   - Linux 补 sysfs 里对应的属性，值原样：`msi_bus` + `msi_irqs` 列表、`power_state`、`enable`、
+     `ari_enabled`、`broken_parity_status`、`d3cold_allowed`、`dma_mask_bits` /
+     `consistent_dma_mask_bits`、`local_cpulist`、`aer/` 与 `aer_dev_*`、`sriov_totalvfs` /
+     `sriov_numvfs`、`iommu_group`、`reset_method`、`modalias`
+2. **接收区 `Ctrl+A` 全选**（Windows + Linux）：连接 / 未连接都生效；Windows 只在焦点在接收区时
+   接管（左侧输入框保留自己的全选）。按需求**不再提供发 `^A` 的快捷键**，右键菜单「全选」仍在。
+   注意：有选区时接收区刷新会暂停（和手动拖选一致），复制完点一下接收区取消选区就恢复
+3. **串口终端改按 UTF-8 解码，并保护控制字符不被多字节解码器吞掉**（修 Linux 启动日志乱码）：
+   - 原来串口输入按 GBK 解码（Windows `GB2312` / CP936，Linux `gbk`），而设备输出是 UTF-8，
+     `…`（`E2 80 A6`）被解成「鈥」+ 一个孤立字节；更糟的是 GBK 把那个孤立字节当首字节，
+     把紧跟的 `ESC`（`0x1B`）当尾字节吞掉，ANSI 的 `ESC[0m` 就只剩 `[0m` 露在屏幕上
+   - 现在两平台都按 UTF-8 解码，并按字节切段：C0 控制字符（`0x00–0x1F`、`0x7F`，含 ESC）
+     **绝不喂给多字节解码器**；跨分片没写完的 UTF-8 序列留到下一批接着解，被控制字符打断的
+     残缺序列出 `U+FFFD`；发送方向一并改成 UTF-8
+4. **窗口标题版本号升到 v1.1.10**：`Charles 的串口调试小助手 v1.1.10` / `Charles Serial Tool v1.1.10`
+
 ## 本次更新（v1.1.9）
 
 1. **新增「USB 设备信息」/「PCIe 设备信息」面板**（Windows + Linux 都有）：左侧「工具」组里两个按钮，
